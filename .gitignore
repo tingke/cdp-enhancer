@@ -1,0 +1,26 @@
+# 依赖
+node_modules/
+**/node_modules/
+
+# 构建产物（由 sync-assets 从子包 dist 同步进 desktop/resources）
+packages/*/dist/
+apps/desktop/resources/
+console-dist/
+dist/
+
+# 打包输出
+release/
+
+# 日志 / 临时
+*.log
+.DS_Store
+.workbuddy/
+.superpowers/
+website/.vitepress/cache/
+
+# 插件目录整体不入库，只有白名单里的内置示例插件随仓库分发。
+# 私有插件直接放 apps/desktop/plugins/<id>/ 即可，不会进 git；新增内置插件时在下面加一行白名单。
+apps/desktop/plugins/*
+!apps/desktop/plugins/com.cdp-enhancer.element-picker/
+!apps/desktop/plugins/com.cdp-enhancer.net-monitor/
+!apps/desktop/plugins/*/dist/

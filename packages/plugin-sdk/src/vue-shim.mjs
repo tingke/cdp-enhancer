@@ -1,0 +1,100 @@
+// 生产链路：所有插件与 overlay 共享 window.__CDE_VUE__ 单实例，产物不重复打包 Vue。
+// dev 链路不走本文件（dev server 提供带 devtools hook / HMR 的开发版 Vue）。
+const V = window.__CDE_VUE__;
+
+export const version = V.version;
+export const createApp = V.createApp;
+export const createSSRApp = V.createSSRApp;
+export const defineComponent = V.defineComponent;
+export const defineAsyncComponent = V.defineAsyncComponent;
+export const defineCustomElement = V.defineCustomElement;
+// —— reactivity ——
+export const ref = V.ref;
+export const shallowRef = V.shallowRef;
+export const isRef = V.isRef;
+export const unref = V.unref;
+export const toRef = V.toRef;
+export const toRefs = V.toRefs;
+export const toRaw = V.toRaw;
+export const markRaw = V.markRaw;
+export const reactive = V.reactive;
+export const shallowReactive = V.shallowReactive;
+export const readonly = V.readonly;
+export const shallowReadonly = V.shallowReadonly;
+export const isReactive = V.isReactive;
+export const isReadonly = V.isReadonly;
+export const isProxy = V.isProxy;
+export const computed = V.computed;
+export const customRef = V.customRef;
+export const triggerRef = V.triggerRef;
+export const effectScope = V.effectScope;
+export const getCurrentScope = V.getCurrentScope;
+export const onScopeDispose = V.onScopeDispose;
+// —— watch ——
+export const watch = V.watch;
+export const watchEffect = V.watchEffect;
+export const watchPostEffect = V.watchPostEffect;
+export const watchSyncEffect = V.watchSyncEffect;
+// —— 生命周期 ——
+export const onBeforeMount = V.onBeforeMount;
+export const onMounted = V.onMounted;
+export const onBeforeUpdate = V.onBeforeUpdate;
+export const onUpdated = V.onUpdated;
+export const onBeforeUnmount = V.onBeforeUnmount;
+export const onUnmounted = V.onUnmounted;
+export const onActivated = V.onActivated;
+export const onDeactivated = V.onDeactivated;
+export const onErrorCaptured = V.onErrorCaptured;
+export const onServerPrefetch = V.onServerPrefetch;
+export const onRenderTracked = V.onRenderTracked;
+export const onRenderTriggered = V.onRenderTriggered;
+// —— 组件上下文 ——
+export const getCurrentInstance = V.getCurrentInstance;
+export const provide = V.provide;
+export const inject = V.inject;
+export const hasInjectionContext = V.hasInjectionContext;
+// —— 渲染 / 内建组件与指令 ——
+export const h = V.h;
+export const mergeProps = V.mergeProps;
+export const nextTick = V.nextTick;
+export const resolveComponent = V.resolveComponent;
+export const resolveDirective = V.resolveDirective;
+export const resolveDynamicComponent = V.resolveDynamicComponent;
+export const withDirectives = V.withDirectives;
+export const withModifiers = V.withModifiers;
+export const withKeys = V.withKeys;
+export const vModelText = V.vModelText;
+export const vModelCheckbox = V.vModelCheckbox;
+export const vModelRadio = V.vModelRadio;
+export const vModelSelect = V.vModelSelect;
+export const vModelDynamic = V.vModelDynamic;
+export const Teleport = V.Teleport;
+export const Transition = V.Transition;
+export const TransitionGroup = V.TransitionGroup;
+export const KeepAlive = V.KeepAlive;
+export const Suspense = V.Suspense;
+// —— 编译产物用到的 vnode 工具（SFC render 函数会 import 这些）——
+export const Fragment = V.Fragment;
+export const Text = V.Text;
+export const Comment = V.Comment;
+export const Static = V.Static;
+export const openBlock = V.openBlock;
+export const createBlock = V.createBlock;
+export const createElementBlock = V.createElementBlock;
+export const createVNode = V.createVNode;
+export const createElementVNode = V.createElementVNode;
+export const createTextVNode = V.createTextVNode;
+export const createCommentVNode = V.createCommentVNode;
+export const createStaticVNode = V.createStaticVNode;
+export const withCtx = V.withCtx;
+export const renderSlot = V.renderSlot;
+export const renderList = V.renderList;
+export const guardReactiveProps = V.guardReactiveProps;
+export const setBlockTracking = V.setBlockTracking;
+export const useCssVars = V.useCssVars;
+export const useModel = V.useModel;
+export const useAttrs = V.useAttrs;
+export const useSlots = V.useSlots;
+export const normalizeClass = V.normalizeClass;
+export const normalizeStyle = V.normalizeStyle;
+export const toDisplayString = V.toDisplayString;

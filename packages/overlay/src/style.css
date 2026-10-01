@@ -1,0 +1,403 @@
+.root,
+.root * {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue',
+    sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e6e6ea;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 宿主节点铺满视口且 pointer-events: none，所以浮层自己要把事件收回来 */
+/* 徽标默认钉在窗口右下角：很多应用把常驻控件也放右下，浮层占同一侧会盖住它们。
+   用 right/bottom 定位、面板向上生长，避免被窗口底边裁断。拖动后改用 left/top。 */
+.dock {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 2147483646;
+  pointer-events: none;
+  user-select: none;
+}
+
+.dock > * {
+  pointer-events: auto;
+}
+
+/* ------------------------------ 徽标（常驻入口） ------------------------------ */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #c084fc, #7c3aed);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: grab;
+  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);
+}
+
+.badge:hover {
+  filter: brightness(1.08);
+}
+
+.dock.dragging .badge {
+  cursor: grabbing;
+}
+
+.bolt {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.lbl {
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+
+.count {
+  min-width: 14px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  text-align: center;
+}
+
+/* 徽标内嵌的隐藏按钮：默认透明，hover 徽标才显形，避免遮挡识别。
+   点击 = 彻底隐藏徽标（不留任何占位），⌘⇧E 随时呼回。 */
+.collapse {
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #fff;
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  margin-left: 2px;
+  padding: 0;
+}
+
+.badge:hover .collapse,
+.collapse:focus-visible {
+  opacity: 1;
+}
+
+.collapse:hover {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+/* ------------------------------ 功能面板 ------------------------------ */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  /* 固定 750×667（用户指定）：不再随内容伸缩，也不随视口缩放。
+     需要大视野（请求详情/长列表）时用头部 ⛶ 切整屏模式。 */
+  width: 750px;
+  height: 667px;
+  background: rgba(13, 13, 13, 0.94);
+  border: 1px solid rgba(94, 106, 210, 0.38);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+  font-size: 13px;
+}
+
+/* 整屏模式：位置由样式居中接管（!important 压过拖拽留下的 inline 定位），面板撑满视口 */
+.dock.maximized {
+  left: 50% !important;
+  top: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate(-50%, -50%);
+}
+
+.panel.maximized {
+  width: min(1500px, 96vw);
+  height: min(920px, 92vh);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  background: linear-gradient(180deg, rgba(94, 106, 210, 0.16), rgba(94, 106, 210, 0.04));
+  border-bottom: 1px solid rgba(94, 106, 210, 0.22);
+  cursor: grab;
+  flex: none;
+}
+
+.dock.dragging .head {
+  cursor: grabbing;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dot.on {
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
+}
+
+.dot.off {
+  background: #6b6b76;
+}
+
+.title {
+  font-weight: 500;
+  letter-spacing: 0.2px;
+}
+
+.ver {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #8a8a94;
+  background: rgba(94, 106, 210, 0.16);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.head .icon {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #9a9aa4;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.head .icon:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #e6e6ea;
+}
+
+/* 分页签：内置「状态」页 + 各插件注册的功能页 */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(94, 106, 210, 0.18);
+  background: rgba(255, 255, 255, 0.02);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9a9aa4;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6e6ea;
+}
+
+.tab.active {
+  background: rgba(94, 106, 210, 0.28);
+  color: #e6e6ea;
+}
+
+.tab .ico {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.pane {
+  padding: 10px;
+}
+
+/* 插件功能页：内容全由插件自己渲染，这里只保证一个稳定的容器与内边距 */
+.pane-feature {
+  min-height: 48px;
+}
+
+/* ------------------------------ 状态页 ------------------------------ */
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.k {
+  color: #8a8a94;
+  flex: none;
+}
+
+.v {
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.sessions {
+  list-style: none;
+  margin-top: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background: #1c1c1e;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.sessions li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.sessions li:last-child {
+  border-bottom: none;
+}
+
+.sid {
+  color: #7f77dd;
+  flex: none;
+}
+
+.url {
+  color: #9a9aa4;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.btn {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(94, 106, 210, 0.5);
+  background: rgba(94, 106, 210, 0.22);
+  color: #d8d8f0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: rgba(94, 106, 210, 0.36);
+}
+
+.btn.ghost {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #9a9aa4;
+}
+
+.btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.err {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: #fca5a5;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.events {
+  margin-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding-top: 8px;
+}
+
+.events-head {
+  color: #8a8a94;
+  font-size: 11px;
+  margin-bottom: 5px;
+}
+
+.event {
+  display: flex;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 11px;
+  color: #9a9aa4;
+}
+
+.event .mono {
+  color: #6f6f7a;
+  flex: none;
+}
+
+.etext {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hint {
+  margin-top: 10px;
+  color: #5f5f6a;
+  font-size: 10px;
+  text-align: center;
+}
