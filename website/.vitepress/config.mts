@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress';
 
 // TODO: 开源建仓后改成实际仓库地址(-nav 社交链接、editLink、页内 GitHub 链接都引用这里)
-const REPO = 'https://github.com/your-org/cdp-enhancer';
+const REPO = 'https://github.com/tingke/cdp-enhancer';
 
 // GitHub Pages 项目站点部署在 /<repo>/ 下;本地预览或其他托管可用环境变量覆盖:
 //   DOCS_BASE=/ pnpm build
@@ -11,7 +11,7 @@ export default defineConfig({
   lang: 'zh-CN',
   title: 'CDP Enhancer',
   description:
-    '开放式桌面端增强工具:扫描本机 Chromium 内核应用,以增强模式重启并注入浮层,功能由插件决定。零重签名、零侵入,唯一入口是 Chrome DevTools Protocol 官方调试通道。',
+    '开放式桌面端增强工具:扫描本机 Chromium 内核应用，以增强模式重启并注入浮层，功能由插件决定。零重签名、零侵入，唯一入口是 Chrome DevTools Protocol 官方调试通道。',
   base,
   lastUpdated: true,
   head: [
@@ -65,7 +65,7 @@ export default defineConfig({
     sidebarMenuLabel: '目录',
     darkModeSwitchLabel: '主题',
     footer: {
-      message: '零重签名、零侵入,唯一入口是 Chrome DevTools Protocol 官方调试通道',
+      message: '零重签名、零侵入，唯一入口是 Chrome DevTools Protocol 官方调试通道',
       copyright: 'Copyright © 2026 CDP Enhancer Contributors',
     },
     search: {
