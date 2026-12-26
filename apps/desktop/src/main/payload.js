@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createLogger } from '../shared/log.js';
 import { OVERLAY, PLACEHOLDERS } from '../shared/constants.js';
+import { UI_REGISTRY_SOURCE } from '../shared/ui-registry.js';
 
 const log = createLogger('payload');
 
@@ -20,7 +21,7 @@ export function loadBundle(file = OVERLAY_BUNDLE) {
   const mtime = fs.existsSync(file) ? fs.statSync(file).mtimeMs : null;
   if (cachedBundle?.file === file && cachedBundle.mtime === mtime) return cachedBundle;
   if (mtime === null) {
-    throw new Error(`找不到注入产物 ${file}，请先运行 npm run overlay:build`);
+    throw new Error(`找不到注入产物 ${file}，请先运行 pnpm build`);
   }
   const code = fs.readFileSync(file, 'utf8');
   cachedBundle = { file, mtime, code, hash: crypto.createHash('sha256').update(code).digest('hex').slice(0, 12) };
@@ -46,6 +47,7 @@ export function cleanupExpression() {
   try { if (window[G] && typeof window[G].destroy === 'function') window[G].destroy(); } catch(e) {}
   try { var n = document.querySelectorAll('.'+HOST); for (var i=0;i<n.length;i++) n[i].remove(); } catch(e) {}
   try { var a = document.querySelectorAll('[${OVERLAY.hostAttr}]'); for (var j=0;j<a.length;j++) a[j].remove(); } catch(e) {}
+  try { var s = document.querySelectorAll('[data-cde-plugin-css]'); for (var k=0;k<s.length;k++) s[k].remove(); } catch(e) {}
   try { delete window[G]; } catch(e) {}
   try { delete window[V]; } catch(e) {}
   try { delete window[U]; } catch(e) {}
@@ -64,6 +66,21 @@ export function verifyExpression() {
 }
 
 /**
+ * 展开「打开面板」按钮要让目标应用直接弹出功能面板，而不是只弹一句提示。
+ * 走注册表的 open()（openHandler 由浮层 App 注册，最终置 state.open = true）；
+ * 在隔离世界执行 —— 注册表与浮层都活在那个世界里。
+ */
+export function openPanelExpression() {
+  return `(function(){
+  try {
+    var U = window['${OVERLAY.uiGlobal}'];
+    if (U && typeof U.open === 'function') return U.open() !== false;
+  } catch (e) {}
+  return false;
+})()`;
+}
+
+/**
  * 功能注册表（载荷内置，早于浮层与插件建立）。
  *
  * 放在载荷序言而不是插件运行时里，是为了让**浮层先于插件**拿到一个稳定的订阅点：
@@ -71,51 +88,8 @@ export function verifyExpression() {
  * 生命周期严格等于本次注入，nuke / cleanup 都会把它整个丢掉。
  */
 function uiRegistryPreamble() {
-  return `function makeUI(){
-    var U = {
-      features: [],
-      subs: [],
-      openHandler: null,
-      register: function(spec){
-        spec = spec || {};
-        var rec = {
-          id: String(spec.id || 'feature'),
-          pluginId: spec.pluginId || '',
-          pluginName: spec.pluginName || '',
-          title: spec.title || String(spec.id || '未命名'),
-          icon: spec.icon || '',
-          order: typeof spec.order === 'number' ? spec.order : 100,
-          mount: typeof spec.mount === 'function' ? spec.mount : null,
-          unmount: typeof spec.unmount === 'function' ? spec.unmount : null,
-        };
-        var dup = -1;
-        for (var i=0;i<U.features.length;i++) if (U.features[i].id === rec.id) { dup = i; break; }
-        if (dup >= 0) U.features[dup] = rec; else U.features.push(rec);
-        U.features.sort(function(a,b){ return (a.order-b.order) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); });
-        U.emit();
-        // 按 id 注销而不是按对象身份：同一个 id 被重复注册时旧的记录会被替换成新对象，
-        // 若是身份比对，先返回的那个句柄就永远注销不掉了（实测踩过）。
-        return function(){
-          for (var k=0;k<U.features.length;k++) {
-            if (U.features[k].id === rec.id) { U.features.splice(k,1); U.emit(); return; }
-          }
-        };
-      },
-      emit: function(){
-        var snap = U.features.slice();
-        U.subs.slice().forEach(function(cb){ try { cb(snap); } catch(e) {} });
-      },
-      subscribe: function(cb){
-        U.subs.push(cb);
-        try { cb(U.features.slice()); } catch(e) {}
-        return function(){ var k=U.subs.indexOf(cb); if (k>=0) U.subs.splice(k,1); };
-      },
-      open: function(id){
-        try { return U.openHandler ? U.openHandler(id) : false; } catch(e) { return false; }
-      },
-    };
-    return U;
-  }`;
+  // 源码本体在 shared/ui-registry.js（纯字符串、无 Node 依赖，浮层开发预览页也用它）
+  return UI_REGISTRY_SOURCE;
 }
 
 /**
@@ -165,6 +139,7 @@ export function buildPayload({
     try { if (window[G] && typeof window[G].destroy === 'function') window[G].destroy(); } catch(e) {}
     try { var n = document.querySelectorAll('.'+HOST); for (var i=0;i<n.length;i++) n[i].remove(); } catch(e) {}
     try { var a = document.querySelectorAll('[${OVERLAY.hostAttr}]'); for (var j=0;j<a.length;j++) a[j].remove(); } catch(e) {}
+    try { var s = document.querySelectorAll('[data-cde-plugin-css]'); for (var k=0;k<s.length;k++) s[k].remove(); } catch(e) {}
     try { delete window[G]; } catch(e) {}
     try { delete window[V]; } catch(e) {}
     try { delete window[U]; } catch(e) {}

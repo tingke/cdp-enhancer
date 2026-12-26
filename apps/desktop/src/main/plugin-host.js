@@ -19,11 +19,13 @@ const BUILTIN_PLUGINS_DIR = path.resolve(HERE, '../../plugins');
 const stateFileDefault = () => path.join(appSupportDir(), 'plugin-state.json');
 /** 删除的插件移到这里，而不是物理抹掉 —— 误删可手动恢复。 */
 const trashDirDefault = () => path.join(appSupportDir(), 'plugins-trash');
+/** main-world 插件的运行时授权决定落在这里（granted / denied / 无记录=待授权）。 */
+const grantsFileDefault = () => path.join(appSupportDir(), 'plugin-grants.json');
 
 const REQUIRED_FIELDS = ['id', 'name', 'version'];
 
-/** 插件 dev server（pnpm plugin:dev）固定地址。活着 → 所有 module 插件改从 dev server 加载（HMR/devtools） */
-const DEV_ORIGIN = 'http://127.0.0.1:5180';
+/** 插件 dev server（pnpm plugin:dev）固定地址。活着 → 所有 module 插件改从 dev server 加载（HMR/devtools）。
+ *  可用 CDE_DEV_ORIGIN 覆盖（测试用死端口隔离本机状态），在 #probeDev 里调用时读取。 */
 
 /**
  * 插件宿主。
@@ -37,7 +39,7 @@ const DEV_ORIGIN = 'http://127.0.0.1:5180';
  * 而不是运行到一半才报权限错误。
  */
 export class PluginHost {
-  constructor({ dirs, controlPlane, stateFile, trashDir } = {}) {
+  constructor({ dirs, controlPlane, stateFile, trashDir, grantsFile, confirmHook } = {}) {
     this.dirs = dirs ?? [BUILTIN_PLUGINS_DIR, path.join(appSupportDir(), 'plugins')];
     this.controlPlane = controlPlane;
     this.plugins = new Map();
@@ -46,11 +48,47 @@ export class PluginHost {
     this.onReload = null;
     /** 由外层注入，让 main 插件能读到会话状态 */
     this.getSessionsHook = null;
+    /** 由外层注入：main 侧 live CDP 句柄（契约 §8）。签名 (appId) => CdpAppHandle | null */
+    this.getCdpHook = null;
     // 可注入，便于测试（避免测试污染真实用户状态）
     this.stateFile = stateFile ?? stateFileDefault();
     this.trashRoot = trashDir ?? trashDirDefault();
+    /** main-world 插件的授权决定文件（0600 目录内，与 state.json 同级） */
+    this.grantsFile = grantsFile ?? grantsFileDefault();
+    /**
+     * main-world 授权询问钩子，由外层注入。
+     * Electron 外壳传 dialog 弹窗实现；CLI / 测试环境不传 → 插件保持 pending
+     * （排除出载荷），直到用户在控制台里给出决定。签名：async (plugin) => 'granted' | 'denied' | 其他。
+     */
+    this.confirmHook = confirmHook ?? null;
+    /** 正在询问授权的插件 id，防止同一插件重复弹窗 */
+    this.pendingPrompts = new Set();
     /** dev server 探活结果；load() 时刷新。null = 用构建产物 */
     this.devOrigin = null;
+  }
+
+  /** 内置插件目录（dirs[0]：随应用分发；同名 id 在这里优先） */
+  get builtinDir() {
+    return this.dirs[0];
+  }
+
+  /** 用户插件目录（dirs 的最后一个：用户自装 / 第三方，「安装插件」落在这里） */
+  get userDir() {
+    return this.dirs[this.dirs.length - 1];
+  }
+
+  /**
+   * 给控制台的目录视图：内置 / 用户 / 回收站三处路径。
+   * 渲染进程不自己拼路径，解释「插件从哪来」和「打开目录」都以这份为准。
+   */
+  sources() {
+    return { builtin: this.builtinDir, user: this.userDir, trash: this.trashRoot };
+  }
+
+  /** child 是否在 parent 目录内（不含 parent 本身） */
+  #inside(child, parent) {
+    const root = path.resolve(parent) + path.sep;
+    return path.resolve(child).startsWith(root);
   }
 
   /** 已停用的插件 id 集合 */
@@ -79,9 +117,122 @@ export class PluginHost {
     return next;
   }
 
+  #readGrants() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.grantsFile, 'utf8'));
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  #writeGrants(next) {
+    try {
+      fs.mkdirSync(path.dirname(this.grantsFile), { recursive: true });
+      fs.writeFileSync(this.grantsFile, JSON.stringify(next, null, 2));
+    } catch (e) {
+      log.warn(`授权状态写入失败: ${e.message}`);
+    }
+  }
+
+  /** main-world 授权决定视图（控制台 / 控制面 API 用）：{ pluginId: { decision, at, version } } */
+  grants() {
+    const g = this.#readGrants().mainWorld ?? {};
+    return Object.fromEntries(
+      Object.entries(g).map(([id, rec]) => [
+        id,
+        { decision: rec.decision, at: rec.at ?? null, version: rec.version ?? null },
+      ]),
+    );
+  }
+
+  /**
+   * 设置 / 撤销 main-world 授权（控制台 IPC 与控制面 API 的入口）。
+   * decision: 'granted' | 'denied' | null（撤销，回到待授权）。
+   * 改动后 reload()：允许的插件进载荷、拒绝/撤销的退出载荷，正在跑的会话同步生效。
+   */
+  async setMainWorldGrant(id, decision) {
+    const plugin = this.plugins.get(id);
+    if (!plugin) throw new Error(`插件不存在: ${id}`);
+    if (plugin.world !== 'main') throw new Error(`${id} 不是 main-world 插件，无需授权`);
+    if (decision !== null && decision !== 'granted' && decision !== 'denied') {
+      throw new Error(`非法授权决定: ${decision}（应为 granted / denied / null）`);
+    }
+    const root = this.#readGrants();
+    root.mainWorld = root.mainWorld ?? {};
+    if (decision === null) {
+      delete root.mainWorld[id];
+    } else {
+      root.mainWorld[id] = { decision, at: new Date().toISOString(), version: plugin.version };
+    }
+    this.#writeGrants(root);
+    log.info(
+      `插件 ${id} 的主世界授权已${decision === null ? '撤销（回到待授权）' : decision === 'granted' ? '允许' : '拒绝'}`,
+    );
+    await this.reload();
+    return { id, decision };
+  }
+
+  /**
+   * main-world 授权门禁（R1.1）。
+   *
+   * 把授权决定落到插件记录上；未决插件排除出注入载荷，并尝试触发确认询问。
+   * 授权语义：main-world 插件声明了 `page.main` 能力，一旦放行就能读写页面自身
+   * JS 变量 —— 这是声明式校验（manifest 检查）之外的第二道、也是真正生效的一道闸门。
+   *
+   * 无 confirmHook 的环境（CLI / 测试）保持 pending：不进载荷、不写任何决定，
+   * 等用户在控制台里显式处理，绝不因为「问不到人」就默认放行或默认永久拒绝。
+   */
+  #applyMainWorldGrant(plugin) {
+    plugin.mainWorldGranted = false;
+    plugin.mainWorldPending = false;
+    if (plugin.world !== 'main') return;
+    const rec = this.#readGrants().mainWorld?.[plugin.id];
+    if (rec?.decision === 'granted') {
+      plugin.mainWorldGranted = true;
+      return;
+    }
+    if (rec?.decision === 'denied') return;
+    plugin.mainWorldPending = true;
+    if (typeof this.confirmHook !== 'function') {
+      log.warn(
+        `插件 ${plugin.id} 请求主世界权限，但当前环境无法询问用户 —— 已从注入载荷排除（待授权）`,
+      );
+      return;
+    }
+    if (this.pendingPrompts.has(plugin.id)) return;
+    this.pendingPrompts.add(plugin.id);
+    Promise.resolve()
+      .then(() => this.confirmHook(plugin))
+      .then(async (decision) => {
+        this.pendingPrompts.delete(plugin.id);
+        // 询问被取消 / 超时等：不写决定，保持 pending，下次 load 再问
+        if (decision !== 'granted' && decision !== 'denied') return;
+        const root = this.#readGrants();
+        root.mainWorld = root.mainWorld ?? {};
+        root.mainWorld[plugin.id] = {
+          decision,
+          at: new Date().toISOString(),
+          version: plugin.version,
+        };
+        this.#writeGrants(root);
+        log.info(
+          `插件 ${plugin.id} 主世界授权${decision === 'granted' ? '已允许' : '已拒绝'}，重载插件使其生效`,
+        );
+        await this.reload();
+      })
+      .catch((e) => {
+        this.pendingPrompts.delete(plugin.id);
+        log.warn(`插件 ${plugin.id} 的主世界授权询问失败: ${e.message}`);
+      });
+  }
+
   /** 探活 dev server（500ms）。活着返回 origin，否则 null。失败不致命。 */
   async #probeDev() {
-    const j = await getJson(`${DEV_ORIGIN}/__cdp-plugin-dev`, 500);
+    // 调用时读 env 而非模块常量：测试（plugin-admin / host-services）用 CDE_DEV_ORIGIN
+    // 指向死端口，避免本机碰巧跑着 pnpm plugin:dev 时「缺 dist 记入 errors」这类断言被环境翻转
+    const origin = process.env.CDE_DEV_ORIGIN || 'http://127.0.0.1:5180';
+    const j = await getJson(`${origin}/__cdp-plugin-dev`, 500);
     return j && j.ok ? DEV_ORIGIN : null;
   }
 
@@ -110,11 +261,12 @@ export class PluginHost {
     const errors = [];
     const seen = new Set();
     const disabled = this.#disabled();
-    const builtinRoot = path.resolve(BUILTIN_PLUGINS_DIR);
 
     for (const dir of this.dirs) {
       if (!fs.existsSync(dir)) continue;
-      const isBuiltinDir = path.resolve(dir) === builtinRoot;
+      // 「内置」= dirs 的第一个（生产环境就是 apps/desktop/plugins）；测试注入自定义 dirs 时
+      // 也按位置判定，而不是去比模块常量 —— 否则同一份逻辑在测试里所有插件都成了「用户」。
+      const isBuiltinDir = path.resolve(dir) === path.resolve(this.builtinDir);
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         const pdir = path.join(dir, entry.name);
@@ -134,6 +286,8 @@ export class PluginHost {
           // 停用的插件照样加载并列出（用户要能再启用回来），
           // 只是不进注入载荷、不启动 main 侧。
           plugin.enabled = !disabled.has(plugin.id);
+          // main-world 授权门禁：未决 / 被拒的插件不进载荷，未决的顺带触发确认询问
+          this.#applyMainWorldGrant(plugin);
           this.plugins.set(plugin.id, plugin);
         } catch (e) {
           errors.push(`${entry.name}: ${e.message}`);
@@ -160,6 +314,14 @@ export class PluginHost {
       caps: p.caps,
       scope: p.scope,
       world: p.world,
+      mainWorld:
+        p.world === 'main'
+          ? p.mainWorldGranted
+            ? 'granted'
+            : p.mainWorldPending
+              ? 'pending'
+              : 'denied'
+          : null,
       match: p.match,
       dir: p.dir,
       source: p.source,
@@ -194,6 +356,11 @@ export class PluginHost {
     const mainFile = entry.main ? path.join(dir, entry.main) : null;
     if (entry.page && !fs.existsSync(pageFile)) throw new Error(`page 入口不存在: ${entry.page}`);
     if (entry.main && !fs.existsSync(mainFile)) throw new Error(`main 入口不存在: ${entry.main}`);
+    if (manifest.world === 'main' && manifest.confirmMainWorld !== true) {
+      throw new Error(
+        'world: "main" 必须同时显式声明 confirmMainWorld: true —— 主世界插件可读写页面自身 JS 变量，不允许隐式开启',
+      );
+    }
     // scope: main（默认，只在主视图跑）| all（每个 view 都跑，包括标签条这类辅助 view）
     const scope = manifest.scope ?? 'main';
     if (!['main', 'all'].includes(scope)) throw new Error(`scope 只能是 main 或 all，当前为 ${scope}`);
@@ -243,6 +410,8 @@ export class PluginHost {
     return [...this.plugins.values()]
       .filter((p) => p.enabled !== false)
       .filter((p) => p.pageModule)
+      // main-world 授权门禁：只放行用户明确授权过的插件（第二道闸，第一道在 load()）
+      .filter((p) => p.world !== 'main' || p.mainWorldGranted === true)
       .filter((p) => !forAux || p.scope === 'all')
       .filter((p) => this.#matchesApp(p, app, targetUrl))
       .map((p) => {
@@ -376,6 +545,69 @@ export class PluginHost {
     return dest;
   }
 
+  /**
+   * 安装插件：把一个外部插件目录**复制**进用户插件目录（源目录保持原样）。
+   *
+   * - 只做「能不能装」的门槛检查（manifest.json 存在、必需字段、apiVersion、id 格式）；
+   *   入口 / 构建产物的校验交给随后的 load()，错误原样带回去给控制台展示。
+   * - 目标目录名 = manifest.id（与构建管线「目录名即 id」一致，回收站里的名字也对得上）。
+   * - 同 id 已存在：用户目录里的旧版先移入回收站（可回退）再装；内置目录里的直接拒绝 ——
+   *   内置优先，装进用户目录也只会被忽略并记一条「重复 id」。
+   * - 不复制 node_modules / .git / .DS_Store：发布物就是插件目录本身（含 dist/page.mjs），
+   *   依赖树动辄上百 MB，pnpm 的符号链接拷出去也是死链。
+   *
+   * 返回 { id, name, dir, replaced, errors }。
+   */
+  async install(srcDir) {
+    const src = path.resolve(String(srcDir ?? ''));
+    if (!src || !fs.existsSync(src) || !fs.statSync(src).isDirectory()) {
+      throw new Error(`不是有效目录: ${src}`);
+    }
+    if (this.#inside(src, this.userDir)) throw new Error('该目录已经在用户插件目录里，无需安装');
+    if (this.#inside(src, this.builtinDir)) throw new Error('该目录是内置插件目录，无需安装');
+
+    const manifestFile = path.join(src, 'manifest.json');
+    if (!fs.existsSync(manifestFile)) throw new Error('所选目录里没有 manifest.json，不是插件目录');
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    } catch (e) {
+      throw new Error(`manifest.json 不是合法 JSON: ${e.message}`);
+    }
+    for (const f of REQUIRED_FIELDS) {
+      if (!manifest?.[f]) throw new Error(`manifest 缺少必需字段 ${f}`);
+    }
+    if (manifest.apiVersion !== 1) throw new Error(`apiVersion 必须是 1，当前为 ${manifest.apiVersion}`);
+    if (!/^[a-z0-9][a-z0-9.-]*$/i.test(manifest.id)) throw new Error(`id 格式不合法: ${manifest.id}`);
+
+    const existing = this.plugins.get(manifest.id);
+    if (existing && !this.#inside(existing.dir, this.userDir)) {
+      throw new Error(`内置目录已有同 id 插件「${existing.name}」（内置优先），不能覆盖安装`);
+    }
+    // 用户目录里的旧版：走正式的 remove（移入回收站 + 清停用记录），装错了能回退
+    if (existing) await this.remove(manifest.id);
+
+    const dest = path.join(this.userDir, manifest.id);
+    fs.mkdirSync(this.userDir, { recursive: true });
+    const SKIP = new Set(['node_modules', '.git', '.DS_Store']);
+    try {
+      // filter 对源目录根本身也会调用一次：根必须放行，否则整个复制都是空的
+      fs.cpSync(src, dest, {
+        recursive: true,
+        dereference: true,
+        filter: (s) => s === src || !SKIP.has(path.basename(s)),
+      });
+    } catch (e) {
+      // 半截目录会让每轮 load 都报错：装失败就别留尾巴
+      fs.rmSync(dest, { recursive: true, force: true });
+      throw new Error(`复制失败: ${e.message}`);
+    }
+
+    const { errors } = await this.reload();
+    log.info(`插件 ${manifest.id} 已安装到用户目录${existing ? '（旧版已移入回收站）' : ''}: ${dest}`);
+    return { id: manifest.id, name: manifest.name, dir: dest, replaced: !!existing, errors };
+  }
+
   #mainContext(plugin) {
     const fns = [];
     const dataDir = path.join(appSupportDir(), 'plugin-data');
@@ -422,6 +654,9 @@ export class PluginHost {
           fs.writeFileSync(dataFile, JSON.stringify(data, null, 2));
         },
       },
+      // 契约 §8：声明了 cdp capability 才暴露 ctx.cdp —— 未声明时该字段不存在
+      //（条件展开而非赋 undefined，`'cdp' in ctx` 才能如实反映授权状态）。
+      ...(plugin.caps.includes('cdp') ? { cdp: (appId) => this.getCdpHook?.(appId) ?? null } : {}),
     };
   }
 
@@ -463,34 +698,47 @@ export class PluginHost {
           }
         }, 500);
       };
-      this.watcher = fs.watch(this.dirs[0], { recursive: true }, kick);
+      // 全部插件根目录都要监听：dirs[0] 是内置目录，用户自装插件放在
+      // appSupport/plugins（契约：用户插件目录），只监听 dirs[0] 的话
+      // 用户目录的增删改不会触发热重载。
+      const watchers = [];
+      for (const dir of this.dirs) {
+        try {
+          watchers.push(fs.watch(dir, { recursive: true }, kick));
+        } catch (e) {
+          log.warn(`目录监听失败 ${dir}: ${e.message}`);
+        }
+      }
+      this.watcher = watchers;
+      if (!watchers.length) log.warn('插件目录监听失败（热重载不可用）');
     } catch (e) {
       log.warn(`插件目录监听失败（热重载不可用）: ${e.message}`);
     }
   }
 
   stopWatch() {
-    this.watcher?.close();
+    for (const w of Array.isArray(this.watcher) ? this.watcher : this.watcher ? [this.watcher] : []) {
+      try {
+        w.close();
+      } catch {
+        /* 忽略 */
+      }
+    }
     this.watcher = null;
   }
 }
 
 /**
- * page 侧运行时。以字符串形式进载荷，在隔离世界执行。
- * 插件条目只带模块地址：runModule 动态 import 后交给构建管线的 mountPage 挂载，
- * 能力对象统一由 makeApi(plugin) 按声明授予。
+ * page 侧能力对象 makeApi(plugin) 的源码字符串（契约 docs/archive/SPEC-v4-api.md §3）。
+ *
+ * 为什么抽成字符串导出：buildPageRuntime 复用它拼载荷；测试（test/plugin-admin.mjs）用
+ * `new Function('window','document','UNLOAD', makeApiSource() + '; return makeApi;')`
+ * 独立实例化，不起浏览器。因此这段源码**不得引用任何闭包变量**——
+ * window / document / UNLOAD 是形参，其余工具全部内联。
+ * ⚠️ 与注册表序言同理：进第三方应用隔离世界执行，保持 ES5、无外部引用。
  */
-export function buildPageRuntime(plugins) {
-  if (!plugins?.length) {
-    return `;(function(){ window.__CDE_PLUGINS__=[]; window.__CDE_PLUGIN_UNLOAD__=[]; })();`;
-  }
-
-  const runtime = `
-;(function(){
-  var PLUGINS = ${JSON.stringify(plugins.map((p) => ({ id: p.id, name: p.name, caps: p.caps, moduleUrl: p.moduleUrl, feature: p.feature ?? null })))};
-  var TICK = String(Date.now()); // 每次组装载荷都 bust 模块缓存：同一 world 内重注入必须重新执行入口
-  window.__CDE_PLUGINS__ = PLUGINS.map(function(p){ return { id: p.id, name: p.name, caps: p.caps }; });
-  var UNLOAD = window.__CDE_PLUGIN_UNLOAD__ = [];
+export function makeApiSource() {
+  return `
   function has(caps, c){ return caps.indexOf(c) >= 0; }
   function makeApi(p){
     var caps = p.caps || [];
@@ -501,6 +749,18 @@ export function buildPageRuntime(plugins) {
       log: function(){
         var args = ['[cde:' + p.id + ']'].concat([].slice.call(arguments));
         try { console.log.apply(console, args); } catch(e) {}
+      },
+    };
+    // 主题：所有 page 插件可读，无需 capability；数据来自载荷序言注册表 window.__CDE_UI__
+    function uiTheme(){ var UI = window.__CDE_UI__; return (UI && UI.theme) || null; }
+    api.theme = {
+      get mode(){ var t = uiTheme(); return (t && t.mode) || 'auto'; },
+      get resolved(){ var t = uiTheme(); return (t && t.resolved) || 'dark'; },
+      get accent(){ var t = uiTheme(); return (t && t.accent) || 'violet'; },
+      onChange: function(cb){
+        var UI = window.__CDE_UI__;
+        if (UI && typeof UI.on === 'function') return UI.on('theme', cb);
+        return function(){};
       },
     };
     if (has(caps, 'page.dom')) {
@@ -518,14 +778,24 @@ export function buildPageRuntime(plugins) {
     }
     var ui = null;
     function ensureUi(){ if (!ui) ui = api.ui = {}; return ui; }
+    // ui.panel / ui.toast 挂在宿主 document 上，拿不到浮层 Shadow DOM 内的 --cde-* 变量，
+    // 颜色在每次调用时按注册表的 theme.resolved 选深 / 浅两套
+    function surfaceColors(bgA, bdA){
+      var t = uiTheme();
+      if (t && t.resolved === 'light') {
+        return { bg: 'rgba(255,255,255,.92)', fg: '#141828', bd: 'rgba(15,20,40,.12)' };
+      }
+      return { bg: 'rgba(13,13,13,' + (bgA || '.94') + ')', fg: '#e6e6ea', bd: 'rgba(94,106,210,' + (bdA || '.4') + ')' };
+    }
     if (has(caps, 'ui.panel')) {
       var up = ensureUi();
       up.panel = function(opts){
         opts = opts || {};
+        var c = surfaceColors();
         var el = document.createElement('div');
         el.style.cssText = 'all:initial;position:fixed;z-index:2147483645;pointer-events:auto;' +
           'top:' + (opts.top || 64) + 'px;' + (opts.left ? 'left:' + opts.left + 'px;' : 'right:16px;') +
-          'background:rgba(13,13,13,.94);color:#e6e6ea;border:1px solid rgba(94,106,210,.4);' +
+          'background:' + c.bg + ';color:' + c.fg + ';border:1px solid ' + c.bd + ';' +
           'border-radius:10px;padding:12px 14px;font:12px/1.5 -apple-system,"PingFang SC",sans-serif;' +
           'box-shadow:0 12px 32px rgba(0,0,0,.4);min-width:180px;max-width:320px;';
         el.textContent = opts.title || p.name;
@@ -533,9 +803,10 @@ export function buildPageRuntime(plugins) {
         return { el: el, close: function(){ el.remove(); } };
       };
       up.toast = function(msg, ms){
+        var c = surfaceColors('.95', '.45');
         var el = document.createElement('div');
         el.style.cssText = 'all:initial;position:fixed;z-index:2147483647;left:50%;bottom:48px;transform:translateX(-50%);' +
-          'background:rgba(13,13,13,.95);color:#e6e6ea;border:1px solid rgba(94,106,210,.45);' +
+          'background:' + c.bg + ';color:' + c.fg + ';border:1px solid ' + c.bd + ';' +
           'border-radius:8px;padding:8px 16px;font:12px/1.5 -apple-system,"PingFang SC",sans-serif;' +
           'box-shadow:0 8px 24px rgba(0,0,0,.4);';
         el.textContent = msg;
@@ -567,6 +838,88 @@ export function buildPageRuntime(plugins) {
       };
       // 主动打开功能面板（可指定要激活的功能 id）
       um.open = function(id){ var UI = window.__CDE_UI__; return UI ? UI.open(id) : false; };
+      // 面板首页「快捷操作」网格（F3）：pluginId/pluginName 由宿主自动带上，id 由注册表加插件前缀
+      um.quickAction = function(spec){
+        var UI = window.__CDE_UI__;
+        if (!UI) throw new Error('快捷操作注册表未就绪（__CDE_UI__ 缺失）');
+        spec = spec || {};
+        return UI.registerQuickAction({
+          id: spec.id || 'action',
+          pluginId: p.id,
+          pluginName: p.name,
+          title: spec.title || p.name,
+          icon: spec.icon || '',
+          run: spec.run,
+          badge: spec.badge,
+          order: spec.order,
+        });
+      };
+    }
+    if (has(caps, 'shortcut')) {
+      api.shortcut = {
+        // 组合键冲突时注册表直接 throw（'快捷键已占用: <combo>'）；注销函数同时登记到 onUnload
+        register: function(combo, handler){
+          var UI = window.__CDE_UI__;
+          if (!UI) throw new Error('快捷键注册表未就绪（__CDE_UI__ 缺失）');
+          var off = UI.registerShortcut({ combo: combo, pluginId: p.id, pluginName: p.name, handler: handler });
+          api.onUnload(off);
+          return off;
+        },
+        unregister: function(combo){
+          var UI = window.__CDE_UI__;
+          return UI ? UI.unregisterShortcut(combo) : false;
+        },
+        // 全量快照（剥掉 handler：函数不出注册表）
+        list: function(){
+          var UI = window.__CDE_UI__;
+          var all = (UI && UI.shortcuts) || [];
+          return all.map(function(r){
+            return { combo: r.combo, pluginId: r.pluginId, pluginName: r.pluginName, title: r.title };
+          });
+        },
+      };
+    }
+    if (has(caps, 'page.css')) {
+      var cssSheets = {};
+      var removeSheet = function(id){
+        var el = cssSheets[id];
+        if (!el) return;
+        delete cssSheets[id];
+        try { if (el.parentNode) el.parentNode.removeChild(el); } catch(e) {}
+      };
+      api.css = {
+        // 创建 <style data-cde-plugin-css="<pluginId>::<id>"> 挂到 document.head（空则 documentElement）；
+        // 默认 id 'main'；同 id 再 inject = 替换内容并返回新句柄；remove 已登记到 onUnload
+        inject: function(cssText, opts){
+          opts = opts || {};
+          var id = String(opts.id || 'main');
+          var el = cssSheets[id];
+          if (!el) {
+            el = document.createElement('style');
+            el.setAttribute('data-cde-plugin-css', p.id + '::' + id);
+            var head = document.head || document.documentElement;
+            head.appendChild(el);
+            cssSheets[id] = el;
+            api.onUnload(function(){ removeSheet(id); });
+          }
+          el.textContent = cssText == null ? '' : String(cssText);
+          return {
+            id: id,
+            update: function(css){ el.textContent = css == null ? '' : String(css); },
+            remove: function(){ removeSheet(id); },
+          };
+        },
+        list: function(){
+          var nodes = document.querySelectorAll('[data-cde-plugin-css]');
+          var out = [];
+          var prefix = p.id + '::';
+          for (var i = 0; i < nodes.length; i++) {
+            var attr = nodes[i].getAttribute('data-cde-plugin-css');
+            if (attr && attr.indexOf(prefix) === 0) out.push({ id: attr.slice(prefix.length), pluginId: p.id });
+          }
+          return out;
+        },
+      };
     }
     if (has(caps, 'storage')) {
       api.storage = {
@@ -592,7 +945,26 @@ export function buildPageRuntime(plugins) {
       api.net = { fetch: function(u, o){ return fetch(u, o); } };
     }
     return api;
+  }`;
+}
+
+/**
+ * page 侧运行时。以字符串形式进载荷，在隔离世界执行。
+ * 插件条目只带模块地址：runModule 动态 import 后交给构建管线的 mountPage 挂载，
+ * 能力对象统一由 makeApi(plugin) 按声明授予。
+ */
+export function buildPageRuntime(plugins) {
+  if (!plugins?.length) {
+    return `;(function(){ window.__CDE_PLUGINS__=[]; window.__CDE_PLUGIN_UNLOAD__=[]; })();`;
   }
+
+  const runtime = `
+;(function(){
+  var PLUGINS = ${JSON.stringify(plugins.map((p) => ({ id: p.id, name: p.name, caps: p.caps, moduleUrl: p.moduleUrl, feature: p.feature ?? null })))};
+  var TICK = String(Date.now()); // 每次组装载荷都 bust 模块缓存：同一 world 内重注入必须重新执行入口
+  window.__CDE_PLUGINS__ = PLUGINS.map(function(p){ return { id: p.id, name: p.name, caps: p.caps }; });
+  var UNLOAD = window.__CDE_PLUGIN_UNLOAD__ = [];
+  ${makeApiSource()}
   function runModule(p){
     try {
       import(p.moduleUrl + '?t=' + TICK)
@@ -613,4 +985,3 @@ export function buildPageRuntime(plugins) {
 
   return runtime;
 }
-

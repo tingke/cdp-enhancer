@@ -1,13 +1,13 @@
 {
   "id": "com.cdp-enhancer.net-monitor",
-  "name": "网络请求监听",
-  "version": "1.0.0",
-  "description": "通过 CDP Network 域监听被增强应用的全部网络请求（含请求头，如 Authorization），支持 URL 过滤、暂停/清空、单条请求头详情。Node 主进程侧自建 CDP 连接，与注入器互不干扰。",
+  "name": "网络监听",
+  "version": "2.0.0",
+  "description": "在被增强应用里抓包：结构化筛选、请求 / 响应详情与正文搜索、HAR 导出（默认脱敏）、从页面或宿主重放、以及按 URL 规则阻断 / 改请求头 / Mock 响应 —— 不装代理、不装证书。",
   "author": "tingke",
   "apiVersion": 1,
   "requires": {
     "minAppVersion": "0.1.0",
-    "capabilities": ["page.dom", "ui.menu"]
+    "capabilities": ["page.dom", "ui.menu", "shortcut", "storage", "cdp"]
   },
   "match": {},
   "world": "isolated",
@@ -15,5 +15,6 @@
   "entry": {
     "page": "src/page.ts",
     "main": "main.js"
-  }
+  },
+  "feature": { "id": "main", "title": "网络监听", "icon": "activity", "order": 20 }
 }

@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
+import platform from './platform/index.js';
+import { TIMEOUT } from '../shared/constants.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -211,63 +212,45 @@ export function isPidAlive(pid) {
  * 查出正在监听某个本机端口的进程 pid。
  * 用 spawn 返回的 pid 并不可靠 —— 有些应用会立刻 re-exec 或转交给已有实例，
  * 真正持有端口的往往是另一个 pid。回滚/还原时必须认准它。
+ * 实现随平台分发（darwin: lsof；win32: netstat -ano；linux: lsof → ss）。
  */
 export async function pidOnPort(port) {
-  try {
-    const { stdout } = await execFileAsync('/usr/sbin/lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], {
-      timeout: 3000,
-    });
-    const pid = Number(String(stdout).trim().split('\n')[0]);
-    return Number.isFinite(pid) && pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
+  return platform.pidOnPort(port);
 }
 
 /**
- * 枚举本机进程（pid + 完整命令行）。
- *
- * 只用 `ps` 是不够的：`ps` 在某些受限环境下会直接 EPERM（沙箱、部分 MDM 策略、
- * 企业安全软件）。一旦枚举失败，调用方会误以为「应用没在运行」，于是带调试参数
- * 重新拉起一个 —— 而目标应用有单实例锁，新进程立刻自杀，端口永远不就绪。
- * 现象是「应用被拉起但调试端口 15 秒超时」，极难定位。
- * 所以这里补一条 `pgrep -fl` 兜底，并把「到底走通了没有」如实返回。
+ * ps 输出解析（纯函数，供 darwin / linux 的进程枚举共用与单测）。
+ * 行形如 `  1234 /Applications/Foo.app/Contents/MacOS/Foo --flag`。
  */
-let psWarned = false;
+export function parsePsLines(text) {
+  const out = [];
+  for (const line of String(text ?? '').split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m) out.push({ pid: Number(m[1]), command: m[2] });
+  }
+  return out;
+}
 
+/**
+ * 枚举本机进程（pid + 完整命令行），实现随平台分发。
+ * 失败感知（B.3）继续保留：source 为 null 表示完全不可用，scanner 据此标记
+ * processInfoUnavailable，SessionManager.enhance 拒绝增强而不是硬来。
+ */
 export async function listProcesses() {
-  try {
-    const { stdout } = await execFileAsync('/bin/ps', ['-Ao', 'pid=,command='], { maxBuffer: 32 * 1024 * 1024 });
-    const out = [];
-    for (const line of stdout.split('\n')) {
-      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (m) out.push({ pid: Number(m[1]), command: m[2] });
-    }
-    if (out.length) return { procs: out, source: 'ps' };
-  } catch (e) {
-    if (!psWarned) {
-      psWarned = true;
-      console.error(`[proc] /bin/ps 不可用（${e.code ?? e.message}），改用 pgrep 兜底`);
-    }
-  }
+  return platform.listProcesses();
+}
 
-  // 兜底：pgrep -fl . 匹配任意非空命令行
-  try {
-    const { stdout } = await execFileAsync('/usr/bin/pgrep', ['-fl', '.'], { maxBuffer: 32 * 1024 * 1024 });
-    const out = [];
-    for (const line of stdout.split('\n')) {
-      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (m) out.push({ pid: Number(m[1]), command: m[2] });
-    }
-    if (out.length) return { procs: out, source: 'pgrep' };
-  } catch (e) {
-    if (!psWarned) {
-      psWarned = true;
-      console.error(`[proc] 进程枚举完全不可用（${e.code ?? e.message}）：无法判断应用是否在运行`);
-    }
+/**
+ * 轮询等待 pid 退出（退出链路的三级降级都要用；超时到点以最终存活态为准）。
+ * 从 launcher 迁来，供各平台模块共用。
+ */
+export async function waitExit(pid, timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await sleep(TIMEOUT.pollInterval);
   }
-
-  return { procs: [], source: null };
+  return !isPidAlive(pid);
 }
 
 /** 解析进程列表，找出命令行里带 --remote-debugging-port 的进程 */
@@ -315,7 +298,8 @@ export async function ancestorPids(maxDepth = 12) {
 }
 
 export function appSupportDir() {
-  const base = IS_MAC ? path.join(os.homedir(), 'Library/Application Support') : os.homedir();
+  // CDE_APP_SUPPORT_DIR：测试 / 沙箱注入（e2e 用它把落盘圈进临时目录，不碰真实用户状态）
+  const base = process.env.CDE_APP_SUPPORT_DIR ? process.env.CDE_APP_SUPPORT_DIR : platform.appDataRoot();
   const dir = path.join(base, 'cdp-enhancer');
   fs.mkdirSync(dir, { recursive: true });
   return dir;

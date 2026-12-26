@@ -4,11 +4,10 @@
  * 之后改 src/** 由 Vite HMR 直接在目标应用内生效（无需重注入）。
  */
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { createServer } from 'vite';
 import { PLUGINS_DIR } from './lib.js';
 import { cdpPlugin } from './vite-plugin.js';
+import { stateFile } from '../../../apps/desktop/src/main/util.js';
 
 const server = await createServer({
   root: PLUGINS_DIR,
@@ -21,8 +20,10 @@ console.log('提示：dev server 活着期间，宿主所有 module 插件改从
 
 // 通知正在跑的宿主立即切源（宿主没跑也不致命：下次 load 时探活自动命中）
 try {
-  const stateFile = path.join(os.homedir(), 'Library/Application Support/cdp-enhancer/state.json');
-  const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  // 与 main/util.js 的 appSupportDir() 同源（win32: %APPDATA%、linux: XDG、
+  // darwin: ~/Library/Application Support）。此前的硬编码 mac 路径在
+  // Windows / Linux 下永远读不到宿主状态，是真 bug（附录 H.2）。
+  const st = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
   if (st.controlPort && st.controlToken) {
     const r = await fetch(`http://127.0.0.1:${st.controlPort}/api/plugins/reload`, {
       method: 'POST',

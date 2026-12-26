@@ -1,11 +1,10 @@
-// 网络请求监听 —— 功能页入口（definePage 新链路）。
-// 收集逻辑在 main.js 的 Node 主进程侧（自有 CDP 连接），本页只渲染与轮询。
+// 网络监听 v2 —— 功能页入口（definePage 新链路）。
+// 收集逻辑在 main.js 的 Node 主进程侧（框架 CDP 句柄 ctx.cdp），本页只渲染与轮询。
+// feature 不在此覆盖：manifest.feature（id: main / 网络监听 / activity / order 20）为唯一正本。
 import { definePage, remount } from '@cdp-enhancer/plugin-sdk';
 import App from './App.vue';
 
-// feature 照抄原 page.js 的 api.ui.feature({...}) 实参
 export default definePage({
-  feature: { id: 'monitor', title: '网络监听', icon: '⚡', order: 20 },
   component: App,
 });
 

@@ -4,124 +4,120 @@ title: 开发指南
 
 # 插件开发指南
 
-> 三条命令的闭环:`plugin:new` 生成骨架 → `plugin:dev` 真机热更新调试 → `plugin:build` 构建产物入库。
->
-> 本文与仓库内 `docs/PLUGIN_DEV.md` 保持同步；字段级细节见 [manifest 参考](/plugin/manifest) 与 [SDK 参考](/plugin/sdk)。
+> 10 分钟的最小闭环见[上手教程](/plugin/getting-started)；本文讲清「插件在宿主里到底怎么活」——
+> 生命周期、两个隔离边界、page 与 main 的分工、调试手段。字段级细节见 [manifest](/plugin/manifest) 与 [SDK](/plugin/sdk)。
 
-## 一个插件是什么
+## 生命周期
 
-一个目录、一份声明、可选两段代码:
+从「以增强模式打开」那一刻起，一条链路上发生这些事（实现：`apps/desktop/src/main/plugin-host.js` 与 `packages/plugin-sdk/`）：
 
+```mermaid
+sequenceDiagram
+  participant H as 宿主（Node 主进程）
+  participant P as 页面（隔离世界）
+  participant M as main.js（Node 侧）
+  H->>H: 目录扫描 + manifest 校验（fail-fast 收集 errors）
+  H->>M: import(main.js) → activate(ctx)
+  H->>P: 组装载荷：序言建注册表 __CDE_UI__ → 注入
+  P->>P: 浮层建树、挂载面板
+  P->>P: 动态 import(page.mjs) → mountPage → 注册功能页
+  Note over P: 用户点开分页签 → createApp 挂载 App.vue<br/>切走 → unmount
+  H->>H: 目录变更 watch（500ms 防抖）→ reload()
+  H->>P: 重注入 = 清理表达式 nuke() 整体丢弃（注册表、样式、全局）
+  H->>M: emitUnload() 依次执行 onUnload 钩子
 ```
-apps/desktop/plugins/<plugin-id>/
-├── manifest.json     必需，声明式:id / capabilities / match / feature / entry
-├── src/page.ts       功能页入口:definePage({ component: App })(可选，没有就是纯声明式插件)
-├── src/App.vue       功能页 UI:<script setup lang="ts"> + scoped style
-├── main.js           可选，跑在宿主 Node 进程
-└── dist/
-    ├── page.mjs           pnpm plugin:build 的产物(入库提交，prod 从这里加载)
-    └── .build-info.json   构建时间戳与 hash，宿主用于 stale 判定
-```
 
-页面侧跑在目标应用的**隔离世界**(共享 DOM，看不到页面自身的 JS 变量),UI 渲染在浮层的**封闭 Shadow DOM** 里，天然与页面样式隔离。Node 侧(`main.js`)跑在宿主主进程，适合 CDP 直连、代理外部 API、定时任务这类页面世界干不了的事。
+关键语义：
 
-## 第 1 步:生成骨架
+- **插件模块在载荷注入时执行一次**（`runModule` 动态 `import` + `?t=` 时间戳 bust 缓存），
+  `definePage` 的 `setup(ctx)` 也在这时跑 —— 服务级初始化（如元素检查的覆盖重放轮询）放这里，
+  生命周期从注入起算，不依赖面板页是否打开。
+- **功能页组件是懒挂载的**：分页签激活时 `createApp(App).mount(root)`，切走即 `unmount`；
+  `onMounted` / `onUnmounted` 跟随页签而不是注入。
+- **重注入 = 整体丢弃**：页面刷新、导航、插件目录变更、启停插件都会触发重新组装载荷；
+  载荷顶部的 `nuke()` 删掉上一轮的所有 DOM 节点、`[data-cde-plugin-css]` 样式、
+  `window.__CDE_UI__` 注册表与守卫变量。所以**不要依赖模块级状态跨注入存活**（dev HMR 的
+  `remount` 会复用当前实例，但那是同一次注入内的行为）。
+- **main 侧独立于页面**：`activate(ctx)` 在宿主 Node 进程里跑，面板切页 / 重注入不影响它；
+  卸载（停用、删除、目录重载）时 `ctx.onUnload` 的钩子依次执行。
+
+## 两个隔离边界
+
+**隔离世界（isolated world）**：page 侧代码默认跑在 `Page.createIsolatedWorld` 建出的隔离世界 ——
+共享 DOM，但看不到页面自身的 JS 变量；反过来 `window.__CDE_UI__` / `__CDE_CONFIG__` 这些框架全局
+对页面也不可见。要读写页面 JS 状态需要 `world: "main"` + `confirmMainWorld: true` + 运行时用户授权
+（双闸门，见 [manifest 参考](/plugin/manifest#主世界插件的双闸门)）。
+
+**封闭 Shadow DOM**：功能页容器在浮层的封闭 shadow root 里（`attachShadow({ mode: 'closed' })`）。
+后果三条：
+
+1. 插件 UI 与页面样式天然互不干扰 —— `<style scoped>` 由 SDK 合入 shadow 的 adoptedStyleSheets；
+2. `document.querySelector` 摸不到面板内的节点 —— 需要区分「事件来自面板还是页面」时，
+   用 `composedPath()` 查 `.cde-root`（元素检查的 `fromOverlay()` 就是这么做的）；
+3. 面板内的自定义元素 / 事件不外泄，但注意 **`api.css.inject` 写的是宿主 `<head>`**，
+   看不到面板的 `--cde-*` 令牌 —— 见 [design 页](/plugin/design#深浅主题注意事项)。
+
+## page 与 main 怎么分工
+
+经验法则：**能放 page 侧的放 page 侧**（有 UI、有 HMR），只有页面世界干不了的才放 main：
+
+| 需求 | 放哪 | 原因 |
+|---|---|---|
+| 功能页 UI、DOM 增强、toast | page | 有组件生命周期与热更新 |
+| 直连 CDP 观测网络 / 驱动 Fetch 域 | main（`ctx.cdp`） | 需要稳定的 Node 侧连接与超时重试层 |
+| 请求外部 API 且页面 CSP 拦上行 | main（`registerRoute` 代理） | Node 侧无页面 CSP 约束 |
+| 长期后台轮询 / 定时 | main（`onUnload` 清理） | 页面切页即卸载，靠不住 |
+
+main 侧通过 `ctx.registerRoute(method, path, handler)` 暴露数据，页面侧 `useCall()` 调用 ——
+路径要带全前缀 `/api/plugin/<插件id>/...`，与 `useCall()` 拼出来的地址严格一致；鉴权沿用控制面
+token，插件之间不会互相覆盖路由。
+
+## 调试手段
+
+### dev server（5180）：真机 HMR
 
 ```bash
-pnpm plugin:new -- com.example.my-plugin 我的插件
+pnpm plugin:dev
 ```
 
-生成 `apps/desktop/plugins/com.example.my-plugin/`，内含 `manifest.json`、`src/page.ts`、`src/App.vue`(一个可点的 demo 按钮)。生成器实现见 `packages/plugin-toolkit/src/scaffold.mjs`。
+dev server 活着时宿主探活 `http://127.0.0.1:5180/__cdp-plugin-dev` 命中 → **所有 module 插件**
+切到 dev 源实时编译（`dist` 产物不再使用），改 `src/**` 保存即生效（Vite HMR，组件级更新，无需重注入）；
+server 一关自动回落 `dist/page.mjs`。控制台插件列表的 `DEV / BUILT / STALE` 徽标标示当前来源。
+dev server 起来时会顺带 POST `/api/plugins/reload` 通知在跑的宿主立即切源。
 
-## 第 2 步:改 manifest —— 决定「在哪跑、能干什么」
+注意：dev 模式下 devtools 覆盖层与多插件的 CSS 登记键会被工具链按插件 id 改写
+（`packages/plugin-toolkit/src/vite-plugin.js` 的 `cdp-plugin-css-dev-key` transform），
+排查「样式互相覆盖」时先确认 dev/prod 各自的键。
 
-宿主按 manifest 校验并授权(`apps/desktop/src/main/plugin-host.js`)，关键字段:
+### vue-devtools
 
-| 字段 | 说明 |
-|---|---|
-| `id` | 反域名格式，建议 `com.<作者>.<名称>` |
-| `apiVersion` | 必须是 `1` |
-| `requires.capabilities` | **能力即授权**:没声明的 API 字段根本不存在 |
-| `match` | `{ bundleId, name, host }`,OR 语义、宽松子串匹配，任一命中即注入；**留空 `{}` = 对所有增强目标生效** |
-| `scope` | `main`(默认，只在主视图跑)或 `all`(每个 view 都跑，标签条这类辅助 view 也会跑，慎用) |
-| `world` | `isolated`(默认)或 `main`。用 `main` 必须同时声明 `confirmMainWorld: true`(高风险:可读写页面自身 JS 变量) |
-| `feature` | 功能面板分页签的元信息:`{ id, title, icon, order }`,`order` 越小越靠前 |
-| `entry` | `{ page: "src/page.ts", main: "main.js" }`，均可选；`page` 只支持 `src/page.ts` / `src/page.js`，旧的 `entry.html` 已废弃 |
+dev server 内置 vite-plugin-vue-devtools v7 —— 它的 `appendTo` 能把 devtools 注进**非 HTML 入口**
+（插件入口是 `src/page.ts` 模块，没有 .html 宿主页），组件树 / 状态 / 路由直接在面板里查。
 
-能力清单见[概览页的能力表](/plugin/#核心理念-能力即授权)，逐字段说明见 [manifest 参考](/plugin/manifest)。
+### 浏览器里预览（preview.html）
 
-## 第 3 步:页面侧 —— definePage + 组合式函数
+不起 Electron 也能调 UI：给插件加 `preview.html` + `preview.js`，做一个 fakeApi 喂给 SDK 的
+`mountPage`。两个内置插件是现成模板：
 
-`src/page.ts` 导出页面定义，组件激活时由 SDK 挂进浮层的 Shadow DOM，切走即 unmount:
+- [元素检查的 preview.js](https://github.com/tingke/cdp-enhancer/blob/main/apps/desktop/plugins/com.cdp-enhancer.element-picker/preview.js)：fakeApi 覆盖 `theme / dom / ui / shortcut / css / storage`（localStorage 落底），
+  高亮层的 `css.inject / dom.create` 用真实现 —— 拾取演示真实画在示例 DOM 上；`?theme=light`、`?pick=1` 参数编排演示。
+- [网络监听的 preview.js](https://github.com/tingke/cdp-enhancer/blob/main/apps/desktop/plugins/com.cdp-enhancer.net-monitor/preview.js)：打补丁 `window.fetch` 拦截自己的控制面路由返回 30 条假数据，页面侧代码零改动跑起来。
 
-```ts
-import { definePage, remount } from '@cdp-enhancer/plugin-sdk';
-import App from './App.vue';
+浏览器打开 `http://127.0.0.1:5180/<插件id>/preview.html`（dev server 根就是插件目录）。
+net-monitor 的 preview 特意用 `?inline` 自注入 CSS 而不依赖 adoptedStyleSheets —— 因为 dev server
+把全部插件的 CSS 登记进 `window.__cdpCss` 的同一个键，预览页直接用会互相覆盖。
 
-export default definePage({ component: App });
+### 控制台与断言
 
-if (import.meta.hot) {
-  import.meta.hot.accept((m) => {
-    if (m) remount(m.default);
-  });
-}
-```
-
-组件内用 SDK 组合式函数取上下文:
-
-```ts
-import { useApi, useCall, useStorage } from '@cdp-enhancer/plugin-sdk';
-
-const api = useApi();                  // PageContext.api:caps 决定上有哪些字段
-const call = useCall();                // 调本插件的控制面路由(自动带 apiBase / token / 插件 id 前缀)
-const todos = useStorage('todos', []); // 插件私有存储的响应式视图(需声明 storage capability)
-```
-
-注意:功能页是 Vue 3 组件(`<script setup>`)，不是注入执行的字符串函数；需要 `await` 的逻辑放组件生命周期里。Vue 实例由 overlay 经 `window.__CDE_VUE__` 暴露共享，插件构建时 `vue` 依赖被替换为 vue-shim 转发，**不会**打进第二份 Vue。
-
-## 第 4 步(可选):Node 侧 main.js
-
-页面隔离世界干不了的事(CDP 直连、绕 CORS、定时任务)放 `main.js`,manifest 里加:
-
-```json
-{ "entry": { "page": "src/page.ts", "main": "main.js" } }
-```
-
-入口契约是**导出 `activate(ctx)`**(异步亦可)，宿主 `import(...)` 后调用；缺失或不是函数则启动失败并记日志。ctx 提供:
-
-| 成员 | 说明 |
-|---|---|
-| `pluginId` | 当前插件 id |
-| `log(...a)` | 打日志(自动带 `[插件id]` 前缀) |
-| `getSessions()` | 活动会话列表(`appId / name / port` 等)，据此可对每个 target 自建 CDP WebSocket 连接(与注入器那条互不干扰) |
-| `registerRoute(method, path, handler)` | 在控制面注册自定义路由，供页面侧 `useCall()` 调用；handler 签名 `async ({ req, res, url, body })`，返回值包成 `{ ok: true, ...result }`，抛错即 500；鉴权沿用控制面全局 token |
-| `storage.get/set(key, value)` | 插件私有 JSON(宿主侧落盘) |
-| `onUnload(fn)` | 清理钩子(关连接、停定时器)，目录重载/停用时依次执行 |
-
-参考实现:`apps/desktop/plugins/com.cdp-enhancer.net-monitor/main.js` —— 用 `getSessions()` 扫 `/json/list`，给每个 page target 建自有 CDP 连接开 Network 域收集请求，环形缓冲，页面 UI 通过 `registerRoute` 取数据。
-
-## 第 5 步:开发与构建
-
-```bash
-pnpm plugin:dev     # dev server(127.0.0.1:5180):真机 HMR + vue-devtools
-pnpm plugin:build   # 逐插件构建 dist/page.mjs(产物入库提交)
-```
-
-**dev/prod 双源加载**:页面 loader 对每个插件只是动态 `import(moduleUrl)`，模块地址由宿主组装载荷时决定 —— `plugin:dev` 活着时宿主探活 `5180/__cdp-plugin-dev` 命中，插件全部切到 dev server 实时编译(**改 `src/**` 保存即生效，无需重注入**)；不在则从控制面静态服务加载已构建的 `dist/page.mjs`。控制台插件列表用 `DEV / BUILT / STALE` 徽标标示当前来源(STALE = src 比 dist 新，重跑 `pnpm plugin:build` 即可)。
-
-main.js 不走 dev server:目录 watch 触发宿主 reload 时带 `?t=` 时间戳重新 `import`，改完保存即可。
-
-## 调试与验收
-
-- **vue-devtools**:`plugin:dev` 内置(vite-plugin-vue-devtools 的 `appendTo` 把 devtools 注进非 HTML 入口)，组件树 / 状态直接在 devtools 面板里查
-- **控制台**:宿主控制台的插件页可启停插件、看 DEV / BUILT / STALE 徽标与装载错误
-- **管理链路断言**:`pnpm test:plugin`(装载 / 启停 / 路由 / 防穿越)
-- **看渲染**:`CDE_SHOT=/tmp/console.png` 启动宿主会自动截一张控制台画面
+- 控制台「插件」页：启停、main-world 授权三态、DEV/BUILT/STALE、装载错误列表（坏插件不影响好插件）。
+- `pnpm test`：全部单测（宿主装载 / 能力授权 / 生命周期、控制面与 prefs、平台层解析、插件静态服务）；也可单独跑 `pnpm test:plugin` / `test:host` / `test:platform` / `test:plugins`。
+- 内置插件的测试是纯函数单测样板：`pnpm test:plugins` 会跑 `element-picker/test/selector.test.mjs` 与 `net-monitor/test/lib.test.mjs`
+  （直接运行 `.ts`，需要 Node ≥ 22.18 / 推荐 24 的 type stripping）。
 
 ## 收尾核对表
 
-- [ ] manifest `capabilities` 按**最小需要**声明
-- [ ] 只对真正需要的应用生效时，`match` 别留空
-- [ ] `main.js` 里 `onUnload` 清干净定时器与连接
+- [ ] manifest `capabilities` 按**最小需要**声明；`match` 按真实作用范围写
+- [ ] `onUnload` 清干净定时器、连接、注入样式（page 侧 `api.css` 已自动登记）
+- [ ] 功能页在 360px 宽（面板最小宽度）与整屏两种形态下都能用，深浅主题都过眼
 - [ ] `pnpm plugin:build` 通过，`dist/page.mjs` + `.build-info.json` 一并提交
-- [ ] `pnpm test:plugin` 通过
+- [ ] 插件测试通过（有纯函数就抽出来测，参考两个内置插件）

@@ -4,11 +4,23 @@ import { createRequire } from 'node:module';
 import vue from '@vitejs/plugin-vue';
 import vueDevTools from 'vite-plugin-vue-devtools';
 import cssInjectedByJs from 'vite-plugin-css-injected-by-js';
-import { PLUGINS_DIR } from './lib.js';
-
+import { PLUGINS_DIR, SDK_DIR, UI_DIR } from './lib.js';
 const require = createRequire(import.meta.url);
 /** prod 期 vue 外置 shim（dev 期绝不 alias，走 dev server 的开发版 Vue） */
 const VUE_SHIM = require.resolve('@cdp-enhancer/plugin-sdk/vue-shim');
+
+/**
+ * 用户目录（PLUGINS_DIR 之外）里的插件：没有 node_modules，裸说明符解析不到。
+ * vue 照旧走 shim；SDK 与 UI 直接指到仓库源码（与内置插件经 workspace 符号链接
+ * 解析到的是同一批文件，vite 对两者都会转译 TS）。
+ */
+const EXTERNAL_ALIAS = [
+  { find: /^vue$/, replacement: VUE_SHIM },
+  { find: /^@cdp-enhancer\/plugin-sdk$/, replacement: path.join(SDK_DIR, 'index.ts') },
+  { find: /^@cdp-enhancer\/plugin-sdk\/(.+)$/, replacement: `${SDK_DIR}/$1` },
+  { find: /^@cdp-enhancer\/ui$/, replacement: path.join(UI_DIR, 'index.js') },
+  { find: /^@cdp-enhancer\/ui\/(.+)$/, replacement: `${UI_DIR}/$1` },
+];
 
 /**
  * 生成 CSS 注入函数。vite-plugin-css-injected-by-js@3 会把该函数源码序列化进产物并在运行期
@@ -81,8 +93,9 @@ function listModulePluginIds() {
  *  - dev=false：逐插件构建（root=插件目录），vue → shim，产物 dist/page.mjs
  *  - dev=true ：dev server 配置（端口/CORS/探活/devtools），细节在 dev.mjs 里组合
  *  - id：插件 id，用作 window.__cdpCss 的 CSS 登记键（缺省回落 'plugin'）
+ *  - external：插件目录在 PLUGINS_DIR 之外（用户目录），SDK / UI 从仓库源码 alias
  */
-export function cdpPlugin({ dev = false, id = 'plugin' } = {}) {
+export function cdpPlugin({ dev = false, id = 'plugin', external = false } = {}) {
   const plugins = [
     vue(),
     cssInjectedByJs({
@@ -100,6 +113,24 @@ export function cdpPlugin({ dev = false, id = 'plugin' } = {}) {
     plugins.push(
       vueDevTools({ appendTo: /src[\\/]page\.(ts|js)$/ }),
       {
+        // dev 期 CSS 登记键修正：injectCodeFunction 是 per-config 的（dev.mjs 的
+        // cdpPlugin({dev:true}) 共用 id='plugin'），所有插件与 devtools 的 CSS 都会
+        // 写进 window.__cdpCss 的同一个键，last-writer-wins 互覆（字母序靠后的插件
+        // 独占样式）。此 transform 强制排在 css-injected-by-js-dev 之后，把注入调用
+        // 点里烤死的键替换为按模块路径推导的插件 id；非插件路径（如 devtools 覆盖层）
+        // 保持原键，不与任何插件冲突。
+        name: 'cdp-plugin-css-dev-key',
+        apply: 'serve',
+        enforce: 'post',
+        transform(src, id) {
+          const m = /[\\/]plugins[\\/]([^/\\]+)[\\/]/.exec(id);
+          if (!m) return null;
+          const literal = `r.set(${JSON.stringify('plugin')}, cssCode)`;
+          if (!src.includes(literal)) return null;
+          return { code: src.split(literal).join(`r.set(${JSON.stringify(m[1])}, cssCode)`), map: null };
+        },
+      },
+      {
         name: 'cdp-plugin-dev',
         config() {
           return {
@@ -108,8 +139,9 @@ export function cdpPlugin({ dev = false, id = 'plugin' } = {}) {
               strictPort: true,
               host: '127.0.0.1',
               cors: { origin: '*' },
-              // 只放行插件目录：默认 /@fs 可读整个工作区（workspace root），收紧到 PLUGINS_DIR
-              fs: { allow: [PLUGINS_DIR] },
+              // 只放行插件目录：默认 /@fs 可读整个工作区（workspace root），收紧到 PLUGINS_DIR；
+              // 外加 @cdp-enhancer/ui 源码目录（插件页用统一的图标表 / 主题工具，它们以源码形式被引用）
+              fs: { allow: [PLUGINS_DIR, UI_DIR] },
             },
           };
         },
@@ -133,7 +165,7 @@ export function cdpPlugin({ dev = false, id = 'plugin' } = {}) {
       const root = config.root || process.cwd();
       const entry = fs.existsSync(path.join(root, 'src/page.ts')) ? 'src/page.ts' : 'src/page.js';
       return {
-        resolve: { alias: { vue: VUE_SHIM } },
+        resolve: { alias: external ? EXTERNAL_ALIAS : { vue: VUE_SHIM } },
         build: {
           outDir: 'dist',
           emptyOutDir: true,

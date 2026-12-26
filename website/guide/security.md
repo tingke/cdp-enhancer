@@ -29,7 +29,7 @@ CDP 调试端口(`--remote-debugging-port`)没有任何鉴权能力，这是协�
 
 ### page.main 是高危能力
 
-默认隔离世界共享 DOM，但看不到页面自身的 JS 变量。声明 `page.main` 能力的插件会在主世界执行，可读写页面自身的 JS 状态 —— 因此 manifest 需显式 `world: "main"` 且 `confirmMainWorld: true` 双重确认(当前为声明式校验)。
+默认隔离世界共享 DOM，但看不到页面自身的 JS 变量。声明 `page.main` 能力的插件会在主世界执行，可读写页面自身的 JS 状态 —— 因此 manifest 需显式 `world: "main"` 且 `confirmMainWorld: true` 双重确认，**并且**要用户运行时授权：首次加载弹系统对话框，决定落盘 `plugin-grants.json`，可在控制台「插件」页撤销；未授权的插件不进注入载荷。
 
 ### 首次增强的 macOS 授权
 

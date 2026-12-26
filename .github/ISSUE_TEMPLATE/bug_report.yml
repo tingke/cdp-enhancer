@@ -1,0 +1,56 @@
+name: Bug 报告
+description: 扫描、增强、注入、插件、界面等行为不符合预期
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索已有 Issue，并阅读 [已知限制与坑](https://tingke.github.io/cdp-enhancer/guide/limitations)。
+        请不要在公开 Issue 中粘贴 token / cookie / 完整日志中的凭据。
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 实际现象 + 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. pnpm app
+        2. 选择应用 …
+        3. 打开面板 …
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统
+      placeholder: macOS 15.2 (arm64) / Windows 11 / Ubuntu 22.04
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node / pnpm 版本
+      placeholder: Node 24.18.0 / pnpm 10.18.0
+  - type: input
+    id: target
+    attributes:
+      label: 目标应用与版本
+      placeholder: Obsidian 1.7.x / 即时设计 …（纯原生应用请说明）
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 控制台「日志」页或 `pnpm host -- logs --tail 80` 的输出（已脱敏）；界面问题请附图
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已保存目标应用的工作，并尝试过 `pnpm scan:v` 确认目标分级
+        - label: 已搜索现有 Issue

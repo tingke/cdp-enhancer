@@ -6,9 +6,11 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "dev": "vite build --watch"
+    "dev": "vite build --watch",
+    "dev:page": "vite --port 5184"
   },
   "dependencies": {
+    "@cdp-enhancer/ui": "workspace:*",
     "vue": "^3.4.0"
   },
   "devDependencies": {

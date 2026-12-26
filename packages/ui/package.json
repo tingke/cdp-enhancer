@@ -1,0 +1,19 @@
+{
+  "name": "@cdp-enhancer/ui",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "控制台与注入浮层共用的设计令牌（深浅双主题）与内联图标表",
+  "exports": {
+    ".": "./src/index.js",
+    "./vue": "./src/vue.js",
+    "./tokens.css": "./src/tokens.css",
+    "./tokens": "./src/tokens.js",
+    "./icons": "./src/icons.js",
+    "./themes": "./src/themes.js"
+  },
+  "peerDependencies": {
+    "vue": "^3.4.0"
+  }
+}

@@ -44,11 +44,18 @@
     "plugin:new": "node packages/plugin-toolkit/src/cli.mjs new",
     "plugin:build": "node packages/plugin-toolkit/src/cli.mjs build",
     "plugin:dev": "node packages/plugin-toolkit/src/cli.mjs dev",
+    "test": "pnpm run test:unit && pnpm run test:assets && pnpm run test:plugins",
     "test:plugin": "node test/plugin-admin.mjs",
+    "test:host": "node test/host-services.mjs",
+    "test:platform": "node test/platform.mjs",
+    "test:assets": "node test/plugin-assets.mjs",
+    "test:plugins": "node apps/desktop/plugins/com.cdp-enhancer.element-picker/test/selector.test.mjs && node apps/desktop/plugins/com.cdp-enhancer.net-monitor/test/lib.test.mjs",
+    "test:unit": "node test/plugin-admin.mjs && node test/host-services.mjs && node test/platform.mjs",
+    "typecheck": "pnpm --filter @cdp-enhancer/plugin-sdk run typecheck",
     "docs:dev": "pnpm -C website run dev",
     "docs:build": "pnpm -C website run build",
     "docs:preview": "pnpm -C website run preview",
-    "e2e": "pnpm run plugin:build && pnpm run build:overlay && node test/e2e.js"
+    "e2e": "pnpm run build && node test/e2e.js"
   },
   "devDependencies": {
     "@cdp-enhancer/plugin-toolkit": "workspace:*"

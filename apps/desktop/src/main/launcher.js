@@ -1,10 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createLogger } from '../shared/log.js';
 import { CDP_PORT_MAX, CDP_PORT_MIN, TIMEOUT } from '../shared/constants.js';
+import platform from './platform/index.js';
 import {
-  execFileAsync,
   getJson,
-  isPidAlive,
   isPortFree,
   pidOnPort,
   readState,
@@ -41,55 +40,15 @@ export function clearPersisted(app) {
   writeState(state);
 }
 
-/** 三级降级退出：AppleScript → SIGTERM → SIGKILL */
+/**
+ * 退出目标应用。三级降级的**形状随平台不同**（darwin: AppleScript → SIGTERM →
+ * SIGKILL；win32: taskkill WM_CLOSE → taskkill /F /T；linux: SIGTERM → SIGKILL），
+ * 实现全部收口在 platform 层；这里保持原签名与返回形状（{ ok, method }，
+ * method ∈ not-running / applescript|taskkill|sigterm / sigkill|taskkill-force / failed），
+ * session.js 不改就能用。
+ */
 export async function quitApp(app) {
-  if (!app.running && !app.pid) {
-    log.info(`${app.name} 未在运行，跳过退出`);
-    return { ok: true, method: 'not-running' };
-  }
-  const pid = app.pid;
-
-  // 1) AppleScript 优雅退出。首次会触发 TCC「自动化」授权弹窗，失败静默降级。
-  try {
-    const target = app.bundleId ? `id "${app.bundleId}"` : `"${app.path}"`;
-    await execFileAsync('/usr/bin/osascript', ['-e', `tell application ${target} to quit`], { timeout: TIMEOUT.appleScriptQuit });
-    if (await waitExit(pid, TIMEOUT.appleScriptQuit)) {
-      log.info(`${app.name} 已优雅退出`);
-      return { ok: true, method: 'applescript' };
-    }
-  } catch (e) {
-    log.warn(`${app.name} AppleScript 退出失败（可能未授权「自动化」）：${e.message}`);
-  }
-
-  // 2) SIGTERM
-  try {
-    if (isPidAlive(pid)) process.kill(pid, 'SIGTERM');
-    if (await waitExit(pid, TIMEOUT.sigtermWait)) {
-      log.warn(`${app.name} 通过 SIGTERM 退出`);
-      return { ok: true, method: 'sigterm' };
-    }
-  } catch (e) {
-    log.warn(`${app.name} SIGTERM 失败：${e.message}`);
-  }
-
-  // 3) SIGKILL，最后手段
-  try {
-    if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
-    await waitExit(pid, 2000);
-    log.error(`${app.name} 被 SIGKILL 强制退出，可能丢失未保存数据`);
-    return { ok: true, method: 'sigkill', dataLossRisk: true };
-  } catch (e) {
-    return { ok: false, method: 'failed', reason: e.message };
-  }
-}
-
-async function waitExit(pid, timeout) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) return true;
-    await sleep(TIMEOUT.pollInterval);
-  }
-  return !isPidAlive(pid);
+  return platform.quitAppGraceful(app);
 }
 
 /**
@@ -117,8 +76,6 @@ const ENV_DENY = [
   /^__CF/,
 ];
 
-const DEFAULT_PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':');
-
 export function spawnEnv(extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -126,7 +83,11 @@ export function spawnEnv(extra = {}) {
     if (ENV_DENY.some((re) => re.test(k))) continue;
     env[k] = v;
   }
-  env.PATH = env.PATH ? `${DEFAULT_PATH}:${env.PATH}` : DEFAULT_PATH;
+  // PATH 前置段随平台（darwin 沿用原 DEFAULT_PATH；win32 为 null：沿用宿主 PATH）
+  const pathPrepend = platform.defaultPathPrepend();
+  if (pathPrepend) {
+    env.PATH = env.PATH ? `${pathPrepend}:${env.PATH}` : pathPrepend;
+  }
   env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
   return { ...env, ...extra };
 }
@@ -139,7 +100,7 @@ export function launchApp(app, port, extraArgs = []) {
     detached: true,
     stdio: 'ignore',
     shell: false,
-    cwd: '/',
+    cwd: platform.spawnCwd(),
     env: spawnEnv(),
   });
   child.unref();
@@ -158,7 +119,7 @@ export async function waitForPort(port, timeoutMs = TIMEOUT.portReady) {
 
 /**
  * 确保目标处于「可附着」状态。
- * 幂等分支（采纳 WorkDaddy）：已开着调试端口且归属校验通过 → 零重启直连。
+ * 幂等分支（采纳同类工具）：已开着调试端口且归属校验通过 → 零重启直连。
  */
 export async function ensureEnhanced(app, { verifyOwnership, forceRelaunch = false } = {}) {
   if (!forceRelaunch && app.debugPort) {
@@ -226,7 +187,7 @@ export async function restoreApp(app) {
     detached: true,
     stdio: 'ignore',
     shell: false,
-    cwd: '/',
+    cwd: platform.spawnCwd(),
     env: spawnEnv(),
   });
   child.unref();
@@ -234,4 +195,3 @@ export async function restoreApp(app) {
   log.info(`${app.name} 已还原为普通模式`);
   return { ok: quit.ok, method: quit.method };
 }
-

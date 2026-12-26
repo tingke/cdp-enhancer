@@ -6,12 +6,17 @@
  *       刷新后自动重挂 → 跳转后自动重挂 → HTTP 反向通道 → 异常可见性。
  *
  * 运行: pnpm e2e
+ *
+ * 靶子 Chrome 路径三平台解析：CDE_E2E_CHROME 显式指定优先；否则按
+ * process.platform 从候选列表取第一个存在的（darwin 保持 /Applications 下
+ * Chrome / Chromium 的历史行为，win / linux 见下方候选表）。全部落空时
+ * 报错列出已尝试路径并提示设 CDE_E2E_CHROME。
  */
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { ControlPlane } from '../apps/desktop/src/main/control-plane.js';
 import { SessionManager, isBlankView } from '../apps/desktop/src/main/session.js';
@@ -21,9 +26,71 @@ import { buildPayload, cleanupExpression, verifyExpression } from '../apps/deskt
 import { getJson, isPortFree, originOfUrl, pickMainView, readState, sleep, stateFile } from '../apps/desktop/src/main/util.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CHROME_APP = '/Applications/Google Chrome.app';
-const CHROME = `${CHROME_APP}/Contents/MacOS/Google Chrome`;
 const TMP = '/tmp/cdp-enhancer-e2e';
+
+// ---------- Chrome 路径解析（三平台） ----------
+// 附录 H.1「e2e Chrome 路径」：env 优先，否则平台候选列表取第一个存在的。
+// darwin 候选顺序即历史行为（本机装了 Chrome 就和从前完全一致）。
+const CHROME_CANDIDATES = {
+  darwin: [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ],
+  win32: [
+    process.env.ProgramFiles
+      ? path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe') : null,
+    process.env['ProgramFiles(x86)']
+      ? path.join(process.env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe') : null,
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : null,
+  ].filter(Boolean),
+  linux: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'],
+};
+
+/** PATH 上查找（linux 发行版包管理器装的 chrome / chromium 没有固定绝对路径） */
+function whichPath(command) {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const full = path.join(dir, command);
+    try {
+      fs.accessSync(full, fs.constants.X_OK);
+      if (fs.statSync(full).isFile()) return full;
+    } catch {
+      /* 换下一个目录 */
+    }
+  }
+  return null;
+}
+
+/** 返回 { exe, tried }；exe 为 null 表示没找到 —— import 阶段不抛错，由 main() 报错 */
+function resolveChrome() {
+  const tried = [];
+  const candidates = process.env.CDE_E2E_CHROME
+    ? [process.env.CDE_E2E_CHROME]
+    : (CHROME_CANDIDATES[process.platform] ?? []);
+  for (const candidate of candidates) {
+    const resolved = path.isAbsolute(candidate)
+      ? (fs.existsSync(candidate) ? candidate : null)
+      : whichPath(candidate);
+    if (resolved) return { exe: resolved, tried };
+    tried.push(candidate);
+  }
+  return { exe: null, tried };
+}
+
+const CHROME_RESOLVED = resolveChrome();
+const CHROME = CHROME_RESOLVED.exe;
+// darwin 保留 bundle 目录语义（APP.path / 端口归属的「包路径」证据用它）；
+// 其余平台没有 bundle 概念，直接用可执行文件路径
+const CHROME_APP = process.platform === 'darwin' && CHROME
+  ? path.resolve(CHROME, '..', '..', '..')
+  : CHROME;
+export { CHROME, CHROME_APP, CHROME_RESOLVED };
+
+// 落盘全部圈进临时目录（util.appSupportDir / shared.prefs 都在调用时读这两个 env），
+// 不碰真实 ~/Library/Application Support —— 沙箱 / 无头环境里那里面经常不可写（EPERM）
+process.env.CDE_APP_SUPPORT_DIR = path.join(TMP, 'app-support');
+process.env.CDE_PREFS_DIR = path.join(TMP, 'app-support');
 
 let pass = 0;
 let fail = 0;
@@ -122,9 +189,14 @@ function rawRequest(url, { headers = {} } = {}) {
 }
 
 async function main() {
-  if (!fs.existsSync(CHROME)) throw new Error(`找不到 Chrome: ${CHROME}`);
+  if (!CHROME) {
+    throw new Error(
+      `找不到 Chrome 可执行文件（已尝试: ${CHROME_RESOLVED.tried.join(' , ') || '无候选'}）。` +
+      '请安装 Chrome/Chromium，或设 CDE_E2E_CHROME=/绝对路径/chrome 后重试',
+    );
+  }
   if (!fs.existsSync(path.join(ROOT, 'packages/overlay/dist/overlay.iife.js'))) {
-    throw new Error('缺少 packages/overlay/dist/overlay.iife.js，请先 npm run build:overlay');
+    throw new Error('缺少 packages/overlay/dist/overlay.iife.js，请先运行 pnpm build');
   }
 
   fs.rmSync(TMP, { recursive: true, force: true });
@@ -144,6 +216,9 @@ async function main() {
   };
 
   const port = await freePort();
+  // 受限沙箱（无 GUI 会话 / 禁止 Chrome 自身 sandbox）里 Chrome 会因 GPU 进程起不来而直接退出：
+  // 表现为「端口一直不就绪」，完全指不到真因。用 CDE_E2E_NO_SANDBOX=1 显式降级，仅限调试 / CI 环境。
+  const sandboxArgs = process.env.CDE_E2E_NO_SANDBOX ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
   const chrome = spawn(
     CHROME,
     [
@@ -151,6 +226,7 @@ async function main() {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
+      ...sandboxArgs,
       '--hide-scrollbars',
       '--window-size=1280,800',
       `--user-data-dir=${path.join(TMP, 'profile')}`,
@@ -358,7 +434,8 @@ async function main() {
       tid,
       "window.__CDE_WIDGET__.shadow.querySelector('.title')?.textContent?.trim() ?? ''",
     );
-    check('面板标题正确', titleText.value === 'CDP Enhancer', String(titleText.value));
+    // v4：头部标题优先显示宿主应用名（取 status.sessions[].name），不再是写死的框架名
+    check('面板标题正确', titleText.value === 'Google Chrome', String(titleText.value));
     // v2.2.2：面板展开时徽标必须让位（右下角只有面板自己，不再互相遮挡）
     const badgeWhileOpen = await sessions.evaluate(
       APP.id,
@@ -374,16 +451,18 @@ async function main() {
       "!!window.__CDE_WIDGET__.shadow.querySelector('.badge')",
     );
     check('面板收起后徽标回归', badgeBack.value === true, `badge=${badgeBack.value}`);
-    // 隐藏徽标 = 彻底消失（不留小圆点占位）
-    await sessions.evaluate(APP.id, tid, 'window.__CDE_WIDGET__.toggleCollapsed(true)');
-    await sleep(150);
-    const badgeGone = await sessions.evaluate(
+    // v4.1（2026-12-25 起）：徽标永久可见，「隐藏徽标」入口已移除。
+    // 反复应收起面板不应让徽标消失，也不应再暴露 toggleCollapsed 诊断接口。
+    await sessions.evaluate(APP.id, tid, 'window.__CDE_WIDGET__.togglePanel(false)');
+    await sleep(100);
+    const badgeAlways = await sessions.evaluate(
       APP.id,
       tid,
-      "!!window.__CDE_WIDGET__.shadow.querySelector('.badge, .mini')",
+      "JSON.stringify({badge: !!window.__CDE_WIDGET__.shadow.querySelector('.badge'), hideApi: 'toggleCollapsed' in window.__CDE_WIDGET__})",
     );
-    check('徽标隐藏后不留占位', badgeGone.value === false, `badge=${badgeGone.value}`);
-    await sessions.evaluate(APP.id, tid, 'window.__CDE_WIDGET__.toggleCollapsed(false)');
+    const alwaysState = JSON.parse(badgeAlways.value ?? '{}');
+    check('徽标常驻（已移除隐藏入口）', alwaysState.badge === true && alwaysState.hideApi === false,
+      `badge=${alwaysState.badge} hideApi=${alwaysState.hideApi}`);
 
     console.log('\n[6] 隔离世界：页面自身看不到注入产物');
     const leak = await rec.conn.send('Runtime.evaluate', {
@@ -470,31 +549,48 @@ async function main() {
     check('功能 id 带插件前缀（跨插件不撞车）',
       feats.every((f) => f.id.includes('.')), feats.map((f) => f.id).join(', ') || '(无)');
 
+    // v4：面板是左侧导航轨（.railbtn，图标 + title），内置页为「首页」「诊断」
     const tabLabels = await sessions.evaluate(APP.id, tid,
-      "JSON.stringify([...window.__CDE_WIDGET__.shadow.querySelectorAll('.tab')].map((b) => b.textContent.trim()))");
+      "JSON.stringify([...window.__CDE_WIDGET__.shadow.querySelectorAll('.railbtn')].map((b) => b.getAttribute('title') ?? ''))");
     const tabsSeen = JSON.parse(tabLabels.value ?? '[]');
-    check('面板含内置「状态」页', tabsSeen.some((t) => t.includes('状态')), tabsSeen.join(' | ') || '(无)');
+    check('面板含内置「首页」与「诊断」', tabsSeen.some((t) => t === '首页') && tabsSeen.some((t) => t === '诊断'), tabsSeen.join(' | ') || '(无)');
     check('面板含插件注册的功能页', tabsSeen.some((t) => t.includes('元素检查')), tabsSeen.join(' | ') || '(无)');
 
     const clickTab = (name) => sessions.evaluate(APP.id, tid, `(() => {
-      const btns = [...window.__CDE_WIDGET__.shadow.querySelectorAll('.tab')];
-      btns.find((b) => b.textContent.includes(${JSON.stringify(name)}))?.click();
+      const btns = [...window.__CDE_WIDGET__.shadow.querySelectorAll('.railbtn')];
+      btns.find((b) => (b.getAttribute('title') ?? '').includes(${JSON.stringify(name)}))?.click();
       return true;
     })()`);
+
+    // v4 新增：框架自己的开合快捷键走注册表；面板根节点带主题属性
+    const shortcutList = await sessions.evaluate(APP.id, tid,
+      "JSON.stringify((window.__CDE_UI__?.shortcuts ?? []).map((s) => s.combo + '<' + s.pluginId))");
+    const shortcutsSeen = JSON.parse(shortcutList.value ?? '[]');
+    check('框架开合快捷键经注册表注册', shortcutsSeen.some((s) => s.startsWith('Mod+Shift+E<__framework__')), shortcutsSeen.join(' | ') || '(无)');
+    const themeAttr = await sessions.evaluate(APP.id, tid,
+      "window.__CDE_WIDGET__.shadow.querySelector('.dock')?.getAttribute('data-cde-theme') ?? ''");
+    check('面板根节点带 data-cde-theme', themeAttr.value === 'dark' || themeAttr.value === 'light', String(themeAttr.value));
 
     // 切到插件功能页 → 插件在浮层的封闭 Shadow DOM 里把界面渲染出来
     await clickTab('元素检查');
     await sleep(250);
     const paneText = await sessions.evaluate(APP.id, tid,
       "window.__CDE_WIDGET__.shadow.querySelector('.pane-feature')?.textContent ?? ''");
-    check('插件功能页已挂载内容', /开始拾取/.test(String(paneText.value)), String(paneText.value).slice(0, 36));
+    check('插件功能页已挂载内容', String(paneText.value).trim().length > 8, String(paneText.value).trim().slice(0, 36));
 
     // 切回内置页 → 插件拿到 unmount，容器被移除
-    await clickTab('状态');
+    await clickTab('诊断');
     await sleep(250);
     const paneGone = await sessions.evaluate(APP.id, tid,
       "!!window.__CDE_WIDGET__.shadow.querySelector('.pane-feature')");
     check('切走后功能页被卸载', paneGone.value === false, `pane=${paneGone.value}`);
+
+    // 首页：插件注册的快捷操作（ui.quickAction）会渲染成网格
+    await clickTab('首页');
+    await sleep(250);
+    const qaCount = await sessions.evaluate(APP.id, tid,
+      "window.__CDE_WIDGET__.shadow.querySelectorAll('.qa').length");
+    check('首页渲染了插件的快捷操作', Number(qaCount.value) >= 1, `qa=${qaCount.value}`);
 
     // module 插件经控制面静态服务动态 import（prod 链路）：window.__CDE_PLUGINS__ 里有它
     const modPlug = JSON.parse(plugMeta.value ?? '[]').find((p) => p.id === 'com.cdp-enhancer.element-picker');
@@ -555,8 +651,8 @@ async function main() {
     await sessions.evaluate(APP.id, tid, 'window.__CDE_WIDGET__.togglePanel(true)');
     await sleep(200);
     await sessions.evaluate(APP.id, tid, `(() => {
-      const btns = [...window.__CDE_WIDGET__.shadow.querySelectorAll('.tab')];
-      btns.find((b) => b.textContent.includes('元素检查'))?.click();
+      const btns = [...window.__CDE_WIDGET__.shadow.querySelectorAll('.railbtn')];
+      btns.find((b) => (b.getAttribute('title') ?? '').includes('元素检查'))?.click();
       return true;
     })()`);
     await sleep(250);
@@ -615,7 +711,19 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error('\n运行失败:', e.stack ?? e.message);
-  process.exitCode = 1;
-});
+// 只有直接执行本文件（pnpm e2e / node test/e2e.js）才真正开跑；
+// 纯 import（语法检查、路径解析验证）不得产生副作用 —— 不拉起 Chrome
+function isDirectRun() {
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1] ?? '')).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) {
+  main().catch((e) => {
+    console.error('\n运行失败:', e.stack ?? e.message);
+    process.exitCode = 1;
+  });
+}

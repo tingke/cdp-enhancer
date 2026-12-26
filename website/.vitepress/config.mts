@@ -31,6 +31,22 @@ export default defineConfig({
       { text: '设计文档', link: `${REPO}/blob/main/docs/DESIGN.md` },
     ],
     sidebar: {
+      '/plugin/': [
+        {
+          text: '插件开发',
+          items: [
+            { text: '概览', link: '/plugin/' },
+            { text: '10 分钟上手', link: '/plugin/getting-started' },
+            { text: '开发指南', link: '/plugin/develop' },
+            { text: 'manifest 参考', link: '/plugin/manifest' },
+            { text: 'SDK 参考', link: '/plugin/sdk' },
+            { text: '网络与 CDP 插件', link: '/plugin/cdp' },
+            { text: 'UI 设计规范', link: '/plugin/design' },
+            { text: '示例拆解', link: '/plugin/examples' },
+            { text: '发布与安装', link: '/plugin/publish' },
+          ],
+        },
+      ],
       '/guide/': [
         {
           text: '指南',
@@ -41,18 +57,6 @@ export default defineConfig({
             { text: '安全模型', link: '/guide/security' },
             { text: '已知限制与坑', link: '/guide/limitations' },
             { text: '工程结构', link: '/guide/architecture' },
-          ],
-        },
-      ],
-      '/plugin/': [
-        {
-          text: '插件开发',
-          items: [
-            { text: '概览', link: '/plugin/' },
-            { text: '开发指南', link: '/plugin/develop' },
-            { text: 'manifest 参考', link: '/plugin/manifest' },
-            { text: 'SDK 参考', link: '/plugin/sdk' },
-            { text: '示例插件', link: '/plugin/examples' },
           ],
         },
       ],

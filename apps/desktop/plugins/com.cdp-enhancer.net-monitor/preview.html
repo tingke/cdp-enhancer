@@ -1,0 +1,52 @@
+<!doctype html>
+<!--
+  网络监听 v2 浏览器预览（pnpm plugin:dev 后访问
+  http://127.0.0.1:5180/com.cdp-enhancer.net-monitor/preview.html?theme=dark|light）。
+  preview.js 会造 fakeApi + 拦截 window.fetch 返回内存假数据，把功能页挂进 420×600 容器。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>net-monitor preview</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--cde-bg);
+        font-family: var(--cde-font);
+      }
+      /* 420×600 面板默认尺寸的容器；整屏模式按 1500×920 另测 */
+      .stage {
+        width: 420px;
+        height: 600px;
+        border: 1px solid var(--cde-border);
+        border-radius: 12px;
+        background: var(--cde-glass);
+        box-shadow: var(--cde-shadow);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .stage > * {
+        flex: 1;
+        min-height: 0;
+      }
+      .hint {
+        position: fixed;
+        top: 8px;
+        left: 12px;
+        font: 12px/1.5 var(--cde-font);
+        color: var(--cde-text-3);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="hint">net-monitor preview · ?theme=dark|light · ?tab=rules · ?detail=1 · ?wide=1</div>
+    <div class="stage" id="stage"></div>
+    <script type="module" src="./preview.js"></script>
+  </body>
+</html>

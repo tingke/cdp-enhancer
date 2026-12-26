@@ -1,10 +1,11 @@
 import { createLogger } from '../shared/log.js';
 import { APP_VERSION, VIEW_ROLE } from '../shared/constants.js';
 import { CdpConnection, listPageTargets } from './cdp-client.js';
-import { Injector } from './injector.js';
+import { Injector, formatException } from './injector.js';
 import { ensureEnhanced, clearPersisted, restoreApp } from './launcher.js';
+import platform from './platform/index.js';
 import { buildPageRuntime } from './plugin-host.js';
-import { cleanupExpression } from './payload.js';
+import { cleanupExpression, openPanelExpression } from './payload.js';
 import { scanApps, verifyPortOwnership } from './scanner.js';
 import { getJson, isPidAlive, originOfUrl, pickMainView, readState, sleep, writeState } from './util.js';
 
@@ -55,6 +56,21 @@ export class SessionManager {
     this.pollTimer = null;
     /** 上次未正常退出留下的增强态（启动时对账出来的） */
     this.orphans = [];
+    /**
+     * 会话建立回调（Electron 外壳用来记「最近使用」）。
+     * 签名 (app) => void；控制台 IPC / 控制面 API / CLI 三条路都会经 enhance → attach 走到这里，
+     * 所以记在哪一层都不如记在这里准。回调异常不影响会话本身。
+     */
+    this.onSessionStarted = null;
+  }
+
+  #notifySessionStarted(app) {
+    if (typeof this.onSessionStarted !== 'function') return;
+    try {
+      this.onSessionStarted(app);
+    } catch (e) {
+      log.debug(`onSessionStarted 回调抛错: ${e.message}`);
+    }
   }
 
   /**
@@ -201,6 +217,112 @@ export class SessionManager {
     return this.lastScan.find((a) => a.id === appId || a.path === appId || a.name === appId) ?? null;
   }
 
+  // —— main 侧 live CDP 句柄（契约 SPEC-v4-api §8，F9）——
+  //
+  // 插件经 ctx.cdp(appId) 拿到的受控句柄。刻意不把 session/rec/conn 本体交出去：
+  // 插件只能拿到 target 快照、发命令、订阅事件；断连重试复用 CdpConnection.send
+  // 里现成的 tab-inactive 自动激活层（DESIGN §5.5），注入器与插件共用一条连接，
+  // 不开第二条 WebSocket 抢域。
+
+  /** 目标快照（数组复制，插件改不动会话内部状态） */
+  #targetsSnapshot(session) {
+    return [...session.targets.values()].map((rec) => ({
+      id: rec.target.id,
+      url: rec.target.url ?? '',
+      title: rec.target.title ?? '',
+      type: 'page',
+    }));
+  }
+
+  /** target 增减后通知订阅者（onTargets）。回调异常不影响会话本身。 */
+  #emitTargets(session) {
+    const watchers = session.targetWatchers;
+    if (!watchers?.size) return;
+    const snap = this.#targetsSnapshot(session);
+    for (const cb of [...watchers]) {
+      try {
+        cb(snap);
+      } catch (e) {
+        log.warn(`[cdp 句柄] targets 回调抛错: ${e.message}`);
+      }
+    }
+  }
+
+  /**
+   * 取某个应用的 CDP 句柄；没有活动会话返回 null。
+   * 返回的对象持有 session 的引用但只暴露快照方法，会话摘除后
+   * send 会以「连接已关闭」失败，targets() 变成空数组 —— 语义上等同断连。
+   */
+  getCdpHandle(appId) {
+    const session = this.sessions.get(appId);
+    if (!session) return null;
+    return {
+      appId: session.app.id,
+      port: session.port,
+      targets: () => this.#targetsSnapshot(session),
+      attach: (targetId) => this.#cdpAttach(session, targetId),
+      onTargets: (cb) => this.#onTargets(session, cb),
+    };
+  }
+
+  #onTargets(session, cb) {
+    if (typeof cb !== 'function') return () => {};
+    (session.targetWatchers ??= new Set()).add(cb);
+    return () => session.targetWatchers?.delete(cb);
+  }
+
+  /**
+   * 附着到单个 target。
+   * target 已在会话里 → 直接包一层 rec.conn（复用注入器的连接与 inactive 重试层）；
+   * 否则按 /json/list 的 webSocketDebuggerUrl 新建一条连接（插件自建，close 时真关）。
+   */
+  async #cdpAttach(session, targetId) {
+    const rec = session.targets.get(targetId);
+    if (rec && !rec.conn.closed) return this.#makeTargetHandle(session, targetId, rec.conn, false);
+
+    const list = await getJson(`http://127.0.0.1:${session.port}/json/list`, 3000);
+    if (!Array.isArray(list)) throw new Error(`CDP 端口 ${session.port} 不可达`);
+    const t = list.find((x) => x.id === targetId && x.webSocketDebuggerUrl);
+    if (!t) throw new Error(`target 不存在: ${targetId}`);
+    const conn = await CdpConnection.connect(t.webSocketDebuggerUrl, { app: session.app.id, owner: 'plugin' });
+    // 插件自建连接记在会话上，会话摘除时统一关闭，避免泄漏
+    (session.extraConns ??= new Set()).add(conn);
+    conn.on('__closed__', () => session.extraConns?.delete(conn));
+    return this.#makeTargetHandle(session, targetId, conn, true);
+  }
+
+  /**
+   * 包一层 CdpConnection 成 CdpTargetHandle。
+   * owned=true（自建连接）close 时真关；复用连接 close 只退订本句柄的监听，
+   * 绝不碰注入器还在用的连接。
+   */
+  #makeTargetHandle(session, targetId, conn, owned) {
+    const unsubs = new Set();
+    return {
+      targetId,
+      /** 走 CdpConnection.send（含 tab inactive 自动激活重试，DESIGN §5.5） */
+      send: (method, params, timeoutMs = 15000) => conn.send(method, params ?? {}, 0, timeoutMs),
+      /** cb(params)；特殊事件 '__closed__' 在连接关闭时触发 */
+      on: (method, cb) => {
+        if (typeof cb !== 'function') return () => {};
+        const un = conn.on(method, cb);
+        unsubs.add(un);
+        return () => {
+          un();
+          unsubs.delete(un);
+        };
+      },
+      close: () => {
+        for (const un of unsubs) un();
+        unsubs.clear();
+        if (owned) {
+          conn.close();
+          session.extraConns?.delete(conn);
+        }
+      },
+    };
+  }
+
   async enhance(appIdOrPath, { forceRelaunch = false } = {}) {
     let app = this.findApp(appIdOrPath);
     if (!app) {
@@ -221,6 +343,7 @@ export class SessionManager {
 
     if (this.sessions.has(app.id)) {
       await this.reinject(app.id);
+      this.#notifySessionStarted(app);
       return { ok: true, appId: app.id, port: this.sessions.get(app.id).port, already: true };
     }
 
@@ -242,6 +365,7 @@ export class SessionManager {
   async attach(app, port, { reused = false, ownership = null, quitMethod = null, pid = null } = {}) {
     if (this.sessions.has(app.id)) {
       await this.reinject(app.id);
+      this.#notifySessionStarted(app);
       return { ok: true, appId: app.id, port, already: true };
     }
 
@@ -256,6 +380,7 @@ export class SessionManager {
     };
     this.sessions.set(app.id, session);
     this.persistRegistry();
+    this.#notifySessionStarted(app);
 
     await this.#syncTargets(session);
     this.#startPolling();
@@ -323,6 +448,7 @@ export class SessionManager {
       await this.#attachTarget(session, target);
     }
 
+    let removed = false;
     for (const [id, rec] of [...session.targets]) {
       if (seen.has(id)) continue;
       log.debug(`[${session.app.name}] target 已消失: ${id.slice(-8)}`);
@@ -330,7 +456,9 @@ export class SessionManager {
       rec.conn.close();
       session.targets.delete(id);
       if (session.mainTargetId === id) session.mainTargetId = null;
+      removed = true;
     }
+    if (removed) this.#emitTargets(session);
 
     // 视图角色可能随着「激活了哪个标签 / 哪个 view 被挂载」变化，每轮同步都重算
     await this.#syncRoles(session);
@@ -491,11 +619,14 @@ export class SessionManager {
     log.warn(
       `[${session.app.name}] 端口 ${session.port} 已不可达${pidDead ? '且进程已退出' : ''}，会话移除`,
     );
+    for (const conn of session.extraConns ?? []) conn.close();
+    session.extraConns?.clear();
     for (const [, rec] of session.targets) {
       await rec.injector.stop().catch(() => {});
       rec.conn.close();
     }
     session.targets.clear();
+    this.#emitTargets(session);
     this.sessions.delete(session.app.id);
     // 释放端口占用记录，下次增强会重新分配
     try {
@@ -519,6 +650,7 @@ export class SessionManager {
       });
       const rec = { conn, injector, target, lastResult: null, view: null, injectedRole: null, domainsReady: false, domainError: null, nextProbeAt: 0 };
       session.targets.set(target.id, rec);
+      this.#emitTargets(session);
 
       conn.on('__closed__', () => {
         if (session.targets.get(target.id) === rec) {
@@ -556,6 +688,7 @@ export class SessionManager {
         rec.conn.close();
         session.targets.delete(target.id);
         if (session.mainTargetId === target.id) session.mainTargetId = null;
+        this.#emitTargets(session);
       }
       log.error(`[${session.app.name}] 附着失败 ${target.id.slice(-8)}: ${e.message}`);
     }
@@ -584,15 +717,81 @@ export class SessionManager {
   async reinject(appId, targetId) {
     const session = this.sessions.get(appId);
     if (!session) throw new Error(`${appId} 没有活动会话`);
+    // 自愈：宿主睡眠恢复 / 应用内部重建窗口后，旧 WebSocket 可能已悄悄断掉。
+    // 直接在死连接上 inject 必然失败（inject 只返回 closed:true，没有原因），
+    // 所以先把断连的 target 摘掉、按 /json/list 重附，再统一注入。
+    await this.#reattachBroken(session, targetId);
+    let results = await this.#injectAll(session, targetId);
+    // 一条都注不了（target 全没了：窗口被销毁又重建、应用刚重启）→ 重拉一次端口再试
+    if (!results.length) {
+      await this.#syncTargets(session);
+      results = await this.#injectAll(session, targetId);
+    }
+    const firstError = results.map((r) => r.error).find(Boolean) ?? null;
+    return { ok: results.length > 0 && results.every((r) => r.ok), results, error: firstError };
+  }
+
+  /** 摘掉连接已断的 target 并重附（保持会话与其余 target 不动） */
+  async #reattachBroken(session, targetId) {
+    const broken = [...session.targets.entries()]
+      .filter(([id, rec]) => (!targetId || id === targetId) && rec.conn.closed)
+      .map(([id]) => id);
+    if (!broken.length) return;
+    for (const id of broken) {
+      const rec = session.targets.get(id);
+      if (!rec) continue;
+      await rec.injector.stop().catch(() => {});
+      rec.conn.close();
+      session.targets.delete(id);
+      if (session.mainTargetId === id) session.mainTargetId = null;
+    }
+    this.#emitTargets(session);
+    log.info(`[${session.app.name}] 重注入前发现 ${broken.length} 个断连 target，已重附`);
+    await this.#syncTargets(session);
+  }
+
+  /** 对（可选指定的）全部 target 注入一轮，返回逐 target 结果 */
+  async #injectAll(session, targetId) {
     const results = [];
     for (const [id, rec] of session.targets) {
       if (targetId && id !== targetId) continue;
       const r = await rec.injector.inject('manual');
       rec.lastResult = r;
       if (r?.ok) rec.injectedRole = this.#roleOf(session, id);
-      results.push({ targetId: id, ...r });
+      results.push({ targetId: id, ok: r?.ok === true, closed: !!r?.closed, skipped: !!r?.skipped, error: r?.error ?? null });
     }
-    return { ok: results.every((r) => r.ok), results };
+    return results;
+  }
+
+  /**
+   * 「打开面板」：把目标应用带到前台，并在主视图里展开功能面板。
+   * 面板活在被注入页面的隔离世界（__CDE_UI__.open），应用不在前台时用户看不到，
+   * 所以先 activate 再 evaluate。激活失败不致命 —— 面板照样展开。
+   */
+  async openPanel(appId) {
+    const session = this.sessions.get(appId);
+    if (!session) throw new Error(`${appId} 没有活动会话`);
+    if (!session.targets.size) await this.#syncTargets(session);
+    const id = session.mainTargetId ?? [...session.targets.keys()][0] ?? null;
+    if (!id) return { ok: false, error: '端口上没有可注入的页面（应用可能没开窗口）' };
+    try {
+      await platform.activateApp(session.app);
+    } catch {
+      /* 激活尽力而为 */
+    }
+    const rec = session.targets.get(id);
+    try {
+      const r = await rec.injector.evaluate(openPanelExpression(), { timeoutMs: 5000 });
+      if (r?.exceptionDetails) {
+        return { ok: false, targetId: id, error: `面板展开失败: ${formatException(r.exceptionDetails)}` };
+      }
+      const opened = r?.result?.value === true;
+      return opened
+        ? { ok: true, targetId: id }
+        : { ok: false, targetId: id, error: '页面里没有功能注册表（浮层可能未注入成功，先试「重新注入」）' };
+    } catch (e) {
+      return { ok: false, targetId: id, error: e.message };
+    }
   }
 
   async evaluate(appId, targetId, expression, opts = {}) {
@@ -675,7 +874,10 @@ export class SessionManager {
       await rec.injector.stop().catch(() => {});
       rec.conn.close();
     }
+    for (const conn of session.extraConns ?? []) conn.close();
+    session.extraConns?.clear();
     session.targets.clear();
+    this.#emitTargets(session);
     this.sessions.delete(appId);
     this.persistRegistry();
     this.#syncOrigins();
@@ -702,6 +904,8 @@ export class SessionManager {
             await rec.injector.cleanup().catch(() => {});
             rec.conn.close();
           }
+          for (const conn of session.extraConns ?? []) conn.close();
+          session.extraConns?.clear();
           this.sessions.delete(appId);
         }
       } catch (e) {

@@ -1,7 +1,23 @@
 import * as Vue from 'vue';
 import App from './App.vue';
 import styles from './style.css?inline';
-import { initBridge, receive, refresh, reinject, state, toggleCollapsed, togglePanel } from './bridge.js';
+import { TOKENS_CSS } from '@cdp-enhancer/ui/tokens';
+import { applyThemeAttrs } from '@cdp-enhancer/ui/themes';
+import {
+  els,
+  initBridge,
+  receive,
+  refresh,
+  reinject,
+  state,
+  togglePanel,
+} from './bridge.js';
+import {
+  dispose as disposeShortcuts,
+  install as installShortcuts,
+  registerToggleShortcut,
+  syncShortcutCombo,
+} from './shortcuts.js';
 
 const GLOBAL = '__CDE_WIDGET__';
 const VUE_GLOBAL = '__CDE_VUE__'; // 与 shared/constants.js 的 OVERLAY.vueGlobal 约定一致
@@ -12,7 +28,8 @@ const VERSION = window.__CDE_CONFIG__?.version ?? 'dev';
 // 插件运行时（pluginsCode）在 bundle 之后执行，此时该全局已就绪。
 window[VUE_GLOBAL] = Vue;
 
-function mount() {
+/** 建树：host .cde-root + closed shadow + <style>（令牌 + 组件样式）+ .root（契约 §4.1） */
+function buildTree() {
   const host = document.createElement('div');
   host.className = 'cde-root';
   host.setAttribute('data-cde-enhancer', VERSION);
@@ -29,32 +46,51 @@ function mount() {
   const shadow = host.attachShadow({ mode: 'closed' });
 
   const styleEl = document.createElement('style');
-  styleEl.textContent = styles;
+  // 令牌在前（深浅两套 --cde-*），组件样式在后；:root 在 Shadow DOM 里匹配不到任何元素，
+  // 所以主题属性必须落在树内元素上（.root 由下面一行先落默认主题，App.vue 再同步 .dock）
+  styleEl.textContent = `${TOKENS_CSS}\n${styles}`;
   shadow.appendChild(styleEl);
 
   const root = document.createElement('div');
   root.className = 'root';
+  applyThemeAttrs(root, { mode: state.prefs.panel.themeMode, accent: state.prefs.panel.accent });
   shadow.appendChild(root);
+  els.root = root;
 
   document.documentElement.appendChild(host);
 
-  const app = Vue.createApp(App);
-  app.mount(root);
-
-  return {
-    shadow,
-    destroy() {
-      try {
-        app.unmount();
-      } catch {
-        /* 忽略 */
-      }
-      host.remove();
-    },
-  };
+  return { host, shadow, root };
 }
 
-const instance = mount();
+const tree = buildTree();
+
+// 快捷键（契约 §4.2）：建树后、createApp 前。
+// 注册表可用 → 注册「开合面板」+ keydown 捕获阶段统一 dispatchKey；
+// 不可用 → install() 内部退回硬编码 ⌘⇧E，行为不退化。
+const registryMode = installShortcuts();
+registerToggleShortcut(state.prefs.shortcuts.toggle);
+
+const app = Vue.createApp(App);
+app.mount(tree.root);
+
+const instance = {
+  shadow: tree.shadow,
+  destroy() {
+    try {
+      app.unmount();
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      disposeShortcuts();
+    } catch {
+      /* 忽略 */
+    }
+    tree.host.remove();
+    els.root = null;
+    els.dock = null;
+  },
+};
 
 // shadow 引用只挂在隔离世界的全局上，宿主页面看不到（e2e 已验证主世界为 undefined），
 // 因此暴露它不会削弱隔离，但给了诊断与自测一个入口。
@@ -67,10 +103,11 @@ window[GLOBAL] = {
   reinject,
   /** 开合功能面板（诊断 / 自测用，等同于点徽标） */
   togglePanel,
-  /** 收起 / 展开徽标（诊断 / 自测用） */
-  toggleCollapsed,
   /** 当前插件注册的功能页 */
   features: () => state.features.map((f) => ({ id: f.id, title: f.title, pluginId: f.pluginId })),
 };
 
-initBridge();
+// 偏好加载完成后：主题按持久化值重落属性；快捷键组合若与默认不同则换注册
+initBridge().then(() => {
+  if (registryMode) syncShortcutCombo(state.prefs.shortcuts.toggle);
+});

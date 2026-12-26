@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（请勿公开提交）
+    url: https://github.com/tingke/cdp-enhancer/security/advisories/new
+    about: 按 SECURITY.md 通过 Private vulnerability reporting 报告
+  - name: 文档站
+    url: https://tingke.github.io/cdp-enhancer/
+    about: 快速开始、插件开发、已知限制与安全模型

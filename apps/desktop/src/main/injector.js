@@ -12,7 +12,7 @@ const CONTEXT_GONE_RE = /Cannot find context|Execution context was destroyed|con
 /**
  * 单个 target 的注入器。
  *
- * 三条来自 WorkDaddy 实战的硬约束：
+ * 三条来自同类工具实战的硬约束：
  *  1. 不用 addScriptToEvaluateOnNewDocument —— 它跨进程重启累积旧版本，
  *     旧注册先执行并占住幂等守卫，导致新代码永远进不来。
  *  2. Runtime.evaluate 的页面异常不产生 protocol error，必须显式检查 exceptionDetails。
@@ -214,7 +214,7 @@ export class Injector {
     if (!isManual && now - this.lastInjectAt < INJECT_RETRY.throttleWindow) {
       if (!this.reseeding) {
         this.reseeding = true;
-        // 被节流吞掉的自动注入必须补种：WorkDaddy 的线上事故就是
+        // 被节流吞掉的自动注入必须补种：同类工具的线上事故就是
         // 唯一次注入机会被节流跳过，而页面又不再触发 → 按钮消失且不自愈。
         setTimeout(() => {
           this.reseeding = false;

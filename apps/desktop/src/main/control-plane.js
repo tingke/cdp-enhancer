@@ -5,11 +5,16 @@ import crypto from 'node:crypto';
 import { createLogger } from '../shared/log.js';
 import { tail } from '../shared/log.js';
 import { APP_NAME, APP_VERSION, CONTROL_PORT_DEFAULT, CONTROL_PORT_TRIES } from '../shared/constants.js';
+import { loadPrefs, savePrefs } from '../shared/prefs.js';
 import { getJson, isPortFree, readState, stateFile, writeState } from './util.js';
 
 const log = createLogger('control');
 
 const ALLOWED_ORIGIN_RE = /^(null|file:\/\/|app:\/\/|https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$)/i;
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
 
 export class ControlPlane {
   #server = null;
@@ -20,6 +25,8 @@ export class ControlPlane {
     this.persistState = persistState;
     this.port = null;
     this.token = crypto.randomBytes(24).toString('hex');
+    /** 最近一次插件扫描/重载的校验错误（GET /api/plugins 的 errors 字段） */
+    this.pluginErrors = [];
     /**
      * 动态 Origin 白名单。
      *
@@ -117,7 +124,8 @@ export class ControlPlane {
     }
     res.setHeader('Access-Control-Allow-Origin', origin === 'null' ? '*' : origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    // PUT / PATCH：/api/ui-prefs（浮层 bridge 防抖保存）也要过预检
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'content-type,x-cde-token');
     res.setHeader('Access-Control-Max-Age', '600');
     return true;
@@ -276,20 +284,50 @@ export class ControlPlane {
       return { sessions: st.sessions, orphans: st.orphans };
     });
 
+    /** 公开插件视图：pluginHost.list() 去掉 dir 字段（契约 §5 —— 目录是本机路径，页面侧不需要） */
+    const publicPlugins = () =>
+      ctx.pluginHost?.list
+        ? ctx.pluginHost.list().map(({ dir, ...rest }) => rest)
+        : [];
+
     this.route('GET', '/api/plugins', () => ({
-      plugins: ctx.pluginHost
-        ? [...ctx.pluginHost.plugins.values()].map((p) => ({
-            id: p.id,
-            name: p.name,
-            version: p.version,
-            description: p.description,
-            caps: p.caps,
-            world: p.world,
-            hasPage: !!p.pageModule,
-            hasMain: !!p.mainFile,
-          }))
-        : [],
+      plugins: publicPlugins(),
+      errors: this.pluginErrors,
     }));
+
+    /** 面板首页的插件启停开关（契约 §5 / F7）。body { id, enabled } */
+    this.route('POST', '/api/plugins/setEnabled', async ({ req }) => {
+      const body = await this.#body(req);
+      if (!body.id) throw new Error('缺少 id');
+      if (typeof body.enabled !== 'boolean') throw new Error('enabled 必须是布尔值');
+      if (!ctx.pluginHost) throw new Error('插件宿主未就绪');
+      const r = await ctx.pluginHost.setEnabled(body.id, body.enabled);
+      return { id: r.id, enabled: r.enabled, plugins: publicPlugins(), errors: this.pluginErrors };
+    });
+
+    /** 偏好（契约 §5，F4）。浮层与控制台共用这一份。 */
+    this.route('GET', '/api/ui-prefs', () => ({ prefs: loadPrefs() }));
+
+    const savePrefsRoute = async ({ req }) => {
+      const body = await this.#body(req);
+      if (!isPlainObject(body.patch)) throw new Error('body.patch 必须是对象');
+      return { prefs: savePrefs(body.patch) };
+    };
+    this.route('PUT', '/api/ui-prefs', savePrefsRoute);
+    this.route('PATCH', '/api/ui-prefs', savePrefsRoute);
+
+    /** main-world 授权决定（插件 id → { decision, at, version }） */
+    this.route('GET', '/api/grants', () => ({ grants: ctx.pluginHost?.grants?.() ?? {} }));
+
+    /** 设置 / 撤销 main-world 授权。decision: 'granted' | 'denied' | null（撤销） */
+    this.route('POST', '/api/grants/set', async ({ req }) => {
+      const body = await this.#body(req);
+      if (!body.pluginId) throw new Error('缺少 pluginId');
+      if (!['granted', 'denied', null].includes(body.decision)) {
+        throw new Error('decision 必须是 granted / denied / null');
+      }
+      return ctx.pluginHost.setMainWorldGrant(body.pluginId, body.decision);
+    });
 
     this.route('GET', '/api/logs', ({ url }) => ({
       logs: tail(Number(url.searchParams.get('tail') ?? 100)),
@@ -341,7 +379,11 @@ export class ControlPlane {
     });
 
     /** 供 plugin:dev / CLI 通知宿主重扫插件并重注入（load 时会探活 5180 决定 dev/prod 模块源） */
-    this.route('POST', '/api/plugins/reload', async () => ctx.pluginHost?.reload() ?? { plugins: 0, errors: [] });
+    this.route('POST', '/api/plugins/reload', async () => {
+      const r = (await ctx.pluginHost?.reload()) ?? { plugins: 0, errors: [] };
+      this.pluginErrors = r.errors ?? [];
+      return r;
+    });
 
     /** 请求宿主优雅退出（宿主会先还原全部增强）。延迟一拍，先把响应发出去。 */
     this.route('POST', '/api/shutdown', () => {

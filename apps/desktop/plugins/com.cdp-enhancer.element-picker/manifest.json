@@ -1,14 +1,15 @@
 {
   "id": "com.cdp-enhancer.element-picker",
   "name": "元素检查",
-  "version": "1.0.0",
-  "description": "在增强徽标的功能面板里做元素拾取：悬停高亮、点击取到稳定的 CSS 选择器并复制。演示 ui.menu（注册功能页）+ page.dom 的常规用法。",
+  "version": "2.0.0",
+  "description": "在任何被增强的应用里拾取元素：盒模型高亮、生成稳定且唯一的 CSS / XPath / testid 候选选择器、查看并实时编辑计算样式、把改动持久化为可重放的覆盖 —— 即使该应用关闭了 devtools。",
   "author": "tingke",
   "apiVersion": 1,
   "requires": {
     "minAppVersion": "0.1.0",
-    "capabilities": ["page.dom", "ui.panel", "ui.menu"]
+    "capabilities": ["page.dom", "page.css", "ui.panel", "ui.menu", "shortcut", "storage"]
   },
+  "feature": { "id": "main", "title": "元素检查", "icon": "mouse-pointer", "order": 10 },
   "match": {},
   "world": "isolated",
   "scope": "main",

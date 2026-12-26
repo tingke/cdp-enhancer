@@ -37,6 +37,7 @@ async function boot({ port, withPlugins = true }) {
     // 早先这里给的是 sessions.status()（{sessions, orphans} 对象），
     // 结果 CLI 模式下 host-heartbeat 一启动就报 "sessions.map is not a function"。
     pluginHost.getSessionsHook = () => sessions.status().sessions;
+    pluginHost.getCdpHook = (appId) => sessions.getCdpHandle(appId);
     const { plugins, errors } = await pluginHost.load();
     if (plugins.length) console.log(`  插件   ${plugins.map((p) => p.id).join(', ')}`);
     if (errors.length) console.log(`  ⚠️ 插件校验失败: ${errors.join(' | ')}`);

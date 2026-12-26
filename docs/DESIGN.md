@@ -1,6 +1,6 @@
 # cdp-enhancer · 设计文档 v2
 
-> 设计吸取了同类工具（如 WorkDaddy）公开版本的实践经验与踩坑教训；文中标注「实测」的结论均在本机复现验证。
+> 设计吸取了同类封闭式增强工具公开版本的实践经验与踩坑教训；文中标注「实测」的结论均在本机复现验证。
 > v2 推翻了 v1 的两条核心假设，修订依据均来自生产环境踩坑记录，不是推演。
 
 ---
@@ -394,12 +394,18 @@ plugins/<plugin-id>/
 | capability | 授予的能力 |
 |---|---|
 | `page.dom` | 读写 DOM |
-| `page.main` | 主世界执行，可读写页面 JS 变量（需 manifest 显式 `world: "main"` 且 `confirmMainWorld: true`，当前仅声明式校验，无运行时 UI 确认） |
+| `page.css` | 往宿主 `<head>` 注入 / 更新 / 移除插件样式（v4） |
+| `page.main` | 主世界执行，可读写页面 JS 变量（需 manifest 显式 `world: "main"` 且 `confirmMainWorld: true`，再加运行时用户授权） |
 | `ui.panel` | 创建浮层面板 / toast |
-| `ui.menu` | 注册菜单项、快捷键 |
+| `ui.menu` | 注册功能页、面板首页快捷操作（`ui.quickAction`，v4） |
+| `shortcut` | 注册 / 注销快捷键（v4） |
 | `storage` | 插件私有持久化空间 |
 | `net` | 发网络请求 |
-| `fs` | 访问文件系统（高权限，需用户确认） |
+| `cdp` | main 侧插件拿到框架的 live CDP 句柄 `ctx.cdp(appId)`（v4） |
+| `fs` | 已登记为合法 capability，但尚无对应 API 字段（暂勿依赖） |
+
+> v4 起的最终能力表以 [文档站 · 插件系统概览](../website/plugin/index.md) 与
+> [manifest 参考](../website/plugin/manifest.md) 为准；本节保留设计演进记录。
 
 未声明的 capability 对应的 API 对象**不存在**（而不是存在但拒绝调用），让插件尽早暴露问题。
 
@@ -410,7 +416,7 @@ plugins/<plugin-id>/
 | `isolated`（默认） | 改 DOM、注入浮层、监听事件 | 低，页面代码碰不到插件 |
 | `main` | 以上全部 + 读写页面自身 JS 状态 | 高，插件与页面共享全局，互相可篡改 |
 
-选 `main` 需 manifest 显式 `world: "main"` 且 `confirmMainWorld: true`（当前仅声明式校验，无运行时 UI 确认）。绝大多数插件不需要它。
+选 `main` 需 manifest 显式 `world: "main"` 且 `confirmMainWorld: true`，并在首次加载时经用户运行时授权（决定落盘 `plugin-grants.json`，可在控制台撤销；无 UI 的 CLI 环境保持 pending、不进注入载荷，见附录 F）。绝大多数插件不需要它。
 
 ### 7.4 热重载
 
@@ -510,14 +516,14 @@ P0 必须先做，因为第 5 节的所有机制（清理策略、回读校验�
 | 未保存数据被强制退出丢失 | 高 | 三级降级；对编辑器类应用显示强警示；默认可选「不重启」分支 |
 | TCC 授权被拒导致退出失败 | 中 | 静默降级到 SIGTERM；引导文案讲清楚 |
 | 控制面被本机其他进程访问 | 中 | 仅绑 127.0.0.1 + token + Origin 校验 |
-| 插件恶意代码读取页面敏感数据 | 中 | 默认 isolated world；capability 声明；`main` 需 manifest 显式声明 `confirmMainWorld: true`（当前仅声明式校验，无运行时 UI 确认） |
+| 插件恶意代码读取页面敏感数据 | 中 | 默认 isolated world；capability 声明；`main` 需 manifest 显式声明 `confirmMainWorld: true` 并获运行时用户授权 |
 | 包体过大（~120MB） | 低 | 接受；若不可接受改用 Tauri + externalBin 自带 Node |
 
 ---
 
-## 附录：WorkDaddy 的取舍与本工具的差异
+## 附录：同类封闭式工具的取舍与本工具的差异
 
-| 维度 | WorkDaddy | cdp-enhancer |
+| 维度 | 同类封闭式工具 | cdp-enhancer |
 |---|---|---|
 | 目标范围 | 封闭：WorkBuddy / CodeBuddy 四个客户端 | 开放：全机扫描 |
 | 目标选择 | 编译期写死 | 运行期用户勾选 |
@@ -527,7 +533,7 @@ P0 必须先做，因为第 5 节的所有机制（清理策略、回读校验�
 | 常驻 | launchd LaunchAgent | Tray + 登录项 |
 | 借鉴点 | 注入策略、端口校验、节流补种、tab inactive、失败可见性 | — |
 
-WorkDaddy 的封闭式设计让它可以写死端口段和 target 判定规则；本工具做开放式，第 3 节的归属判定是必答题而不是加分题。
+同类工具的封闭式设计让它可以写死端口段和 target 判定规则；本工具做开放式，第 3 节的归属判定是必答题而不是加分题。
 
 ---
 
@@ -728,6 +734,9 @@ v2.2.1 的左上角锚点解决了"页面关掉徽标消失"，但让出了右�
 2. **徽标可隐藏（v2.2.2 二次修订）**：徽标右侧 `×` 按钮（hover 显形）= **彻底隐藏**，不留任何占位 —— 最初做的是"收成 14×14 小圆点"，用户实测反馈"徽章不可删除"（小圆点仍占位）+ "面板展开会挤到徽标"，遂改为：× 隐藏徽标（面板同时合上），`⌘⇧E` 随时呼回（onKey 里 collapsed 时先恢复再开面板）；**面板展开期间徽标不渲染**（面板自己就是右下角，两者不可能互相遮挡），面板收起后徽标自动回归。`window.__CDE_WIDGET__.toggleCollapsed(true|false)` 开放给诊断 / 自测。
 3. **面板尺寸加大**：宽度 320→420，最大高度 460→640（仍受 `78vh` 限），字号 12→13。整体可读性明显提升；插件功能页（如 element-picker）也不用再横向挤一排。
 
+> **后续修订（2026-12-25）**：徽标隐藏能力已移除（没有关闭按钮，徽标常驻、可拖动到任意位置，面板展开期间仍不渲染）；
+> `toggleCollapsed` 诊断接口随之删除，e2e 断言同步改为「徽标常驻」。见附录 G.9。
+
 ---
 
 # 附录 E · v3（2026-09-30）：插件工具链
@@ -741,3 +750,237 @@ prod 预构建 ESM 产物经控制面静态服务加载，dev/prod 同一 module
 —— 插件入口是 `src/page.ts` 模块而非 .html 页面，靠的正是这个能力。
 
 
+---
+
+# 附录 F · v2.3（2026-10-23）：main-world 运行时授权（R1.1）
+
+v2.0 起 manifest 的 `world: "main"` + `confirmMainWorld: true` 只做了**声明式校验**
+（`#validate` 算出 `mainWorldConfirmed` 字段后没有任何代码消费它），声明等于放行。
+本节把它升级为真正生效的运行时门禁。
+
+## F.1 授权模型
+
+```
+manifest（静态闸门）                     运行时授权（本节新增）
+world: "main"                           plugin-grants.json
++ confirmMainWorld: true      ──要求──→  mainWorld.<pluginId>.decision
+（缺一 → 校验失败不加载）                  = granted   → 进注入载荷
+                                          = denied    → 不进载荷，UI 标记已拒绝
+                                          = 无记录    → pending，不进载荷，触发确认询问
+```
+
+- **决定落盘**：`appSupport/plugin-grants.json`（与 plugin-state.json 同级，结构
+  `{ mainWorld: { <pluginId>: { decision, at, version } } }`），跨重启保留。
+  可通过控制台「插件」页或 `POST /api/grants/set`（decision=null 即撤销）更改。
+- **双道闸门**：`load()` 里把决定落到插件记录（`mainWorldGranted` / `mainWorldPending`）；
+  `pagePlugins()` 再按 `world==='main' → mainWorldGranted===true` 过滤一次。
+  两道独立存在，改任何一处都不会单点失效。
+- **确认询问**：`confirmHook` 由外层注入。Electron 外壳传 `dialog.showMessageBox`
+  实现（窗口存在则 app-modal 并前置，不存在也能弹）；询问期间记入 `pendingPrompts`
+  防同一插件重复弹窗；决定写入后自动 `reload()`，正在跑的会话随热重载生效。
+- **无 UI 环境降级**：CLI / 测试没有 confirmHook → 插件保持 pending（排除出载荷），
+  每次 load 打一条 WARN，**不写任何决定**——绝不因为「问不到人」就默认放行，
+  也不默认记成永久拒绝（那会污染用户状态）。
+
+## F.2 诚实边界
+
+`mainWorldGranted` 目前只表示「允许进载荷」，而载荷整体（overlay + 插件运行时）仍跑在
+隔离世界（`Page.createIsolatedWorld`）里——`world: "main"` 的**真正的逐插件主世界执行
+路径还没有实现**（那是后续 CDP 直通 / page.main 执行语义的事，见 ROADMAP R2.3）。
+本节交付的是授权与门禁基建：从现在起，任何 main-world 插件在没有用户明确授权的情况下
+连载荷都进不去，等执行路径落地时安全闸门已经在位。
+
+## F.3 实测要点
+
+- `confirmHook` 必须进构造参数（`{ confirmHook }`）——最初只留了外部赋值口子，
+  测试里传入 options 被静默忽略，门禁退化成 pending（测试立刻抓出来了）。
+- `setMainWorldGrant` 只对 `world === 'main'` 的插件开放，decision 白名单
+  `granted / denied / null`，其余一律抛错。
+- 撤销（null）= 删除记录回到 pending，而不是记一条 `denied`——两种语义不同：
+  撤销是「重新问」，拒绝是「明确说不」。
+
+
+
+# 附录 G · v4（2026-12-15）：框架优先改造（定位收敛）
+
+> 背景：一款同类封闭式增强工具于 2026-12 停更下线，其用户生态出现真空。本轮确立「仓库只做框架，
+> 宿主专属能力由使用者以插件自担风险」的边界（见 [PLAN-v4.md](archive/PLAN-v4.md)），宿主专属插件移出
+> 打包目录（D1）；UI 深浅双主题重做；两个内置插件升级为完整产品；契约冻结在
+> [SPEC-v4-api.md](archive/SPEC-v4-api.md)（含 §11 变更记录——裁决细节以它为准，本附录只记「为什么」）。
+
+## G.1 注册表序言抽离与 ES5 约束
+
+`__CDE_UI__` 序言从 payload.js 抽到 `shared/ui-registry.js`（纯字符串、无 Node 依赖）：
+浮层的 dev 预览页（dev.html）与载荷共用同一来源，不会漂移。v4 扩展
+（`on/emit` 泛化、shortcuts / quickActions / theme）全部保持 **ES5、无外部引用**——
+它进的是第三方应用的隔离世界，宿主 Chromium 可能很旧；A 交付时做了 ES6 token 扫描
+（箭头 / let / const / class / spread / async / 反引号）零命中。
+
+## G.2 `makeApiSource()` 可独立实例化
+
+页面侧授权逻辑（makeApi）抽成可独立求值的源码字符串，测试用
+`new Function('window','document','UNLOAD', src + '; return makeApi;')` 实例化。
+这是「页面侧能力有无」能进 Node 单测的前提——不再需要起浏览器才能验证授权矩阵。
+
+## G.3 快捷键：Mod/Meta 别名连带
+
+mac 上 `Mod ≡ Meta`、其他平台 `Mod ≡ Ctrl`。实测发现：不做别名连带的话，
+mac 上 `Mod+E` 会被「未声明的 Meta 未按下」这条**未声明检查**误杀——
+声明面与未声明面必须同步放宽别名。规范化容错（⌘ / CmdOrCtrl / ⌥ / ⇧ …）与
+键名超集（任意单字符）见 [SPEC 附录 §11](archive/SPEC-v4-api.md#11-变更记录)。
+
+## G.4 toast 属 `ui.panel`（写明而非改掉）
+
+element-picker v2 的 manifest 没声明 `ui.panel`，运行时 toast 全部静默 no-op
+（代码是 `api.ui.toast?.()` 防御式调用，错误被吞掉很难发现）。裁决：**不改 API**
+（把 toast 移出 ui.panel 会扩大每个插件的默认面），manifest 补声明。
+教训：`?.()` 防御调用把「能力没声明」变成静默行为，插件开发文档要提醒
+「用了 toast 就声明 ui.panel」。
+
+## G.5 `ctx.cdp` 语义（F 实测反馈，写明不改）
+
+- `attach()` 对「不在会话且 /json/list 无此 id」抛 Error 是预期：onTargets 通知与
+  内部重查之间有竞态，插件按「下轮对账重试」处理（net-monitor 的做法）。
+- `onTargets` 仅 target 增减回调；SPA 导航改 url/title 不触发，需插件轮询 `targets()`。
+- `close()` 按连接归属分流：自建真关、复用只退订。句柄不暴露归属——插件想记日志只能猜，
+  可接受（后续如加 `owned` 字段属增量）。
+- Network / Fetch 域开在注入器同一条复用连接上：**同一事件禁止两个监听者重复应答**
+  （首个 `continueRequest` 后其余必失败）。
+
+## G.6 dev 模式 CSS 键互覆（E / F 同时踩到）
+
+dev server 的 `injectCodeFunction` 是 per-config 的：`cdpPlugin({ dev: true })` 不带 id，
+所有插件与 devtools 覆盖层的 CSS 都写进 `window.__cdpCss` 的同一个 `'plugin'` 键，
+last-writer-wins——真实浮层里表现为「只有字母序最后的插件有样式」。构建期无此问题
+（逐插件构建 id 唯一）。修法不 fork 上游：css-injected-by-js 的 dev 重写发生在
+`transform(src, id)` 内、注入调用点逐模块生成，所以加一个 `enforce: 'post'` 的
+`cdp-plugin-css-dev-key` transform，把调用点里烤死的键替换为按模块路径推导的插件 id。
+已验证样式模块输出 `r.set("com.cdp-enhancer.element-picker"`。
+
+## G.7 测试封闭性（沙箱 / CI 环境）
+
+本机沙箱里跑全套验证暴露的四类环境耦合，全部加了显式注入口：
+
+| 环境变量 / 开关 | 作用 | 默认 |
+|---|---|---|
+| `CDE_DEV_ORIGIN` | plugin-host 的 dev server 探活地址。否则本机碰巧跑着 plugin:dev 时「缺 dist 记入 errors」类断言被环境翻转 | `http://127.0.0.1:5180` |
+| `CDE_APP_SUPPORT_DIR` | appSupport 根。e2e 用它把 state.json / plugin-data / grants 圈进临时目录 | 系统默认 |
+| `CDE_PREFS_DIR` | ui-prefs.json 目录（F 引入） | 同上 |
+| `CDE_E2E_NO_SANDBOX=1` | e2e 的 Chrome 靶子加 `--no-sandbox`。沙箱里 Chrome 的 GPU 进程会直接退出，表现为「端口永不就绪」——完全指不到真因 | 关 |
+
+教训与 B.3（`ps` EPERM）同源：受限环境里每个「全局态探活」都应该有显式的注入口，
+否则测试结果取决于开发机上碰巧在跑什么。
+
+## G.8 验收记录（2026-12-15）
+
+| 项 | 结果 |
+|---|---|
+| `node test/plugin-admin.mjs` | 81/81（含 v4 的 35 条新断言） |
+| `node test/host-services.mjs` | 25/25 |
+| 两个插件纯函数测试 | 38/38 + 20/20 |
+| `CDE_E2E_NO_SANDBOX=1 node test/e2e.js` | **77/77 全绿**（含 v4 新断言：框架快捷键进注册表 / `data-cde-theme` / 首页快捷操作网格 / `.railbtn` 结构） |
+| 浏览器截图 | overlay 4 张、console 12 张（6 页 × 深浅）、两个插件各 3–5 张，全部真实生成 |
+| 真机 Electron 宿主（Obsidian / Trae 的 Fetch 改包、重放、覆盖重放） | **未验证**——本机沙箱无法起 Electron GUI，如实标注，属遗留 |
+
+---
+
+# 附录 H · 三平台支持（2026-12-16）：平台抽象层设计
+
+> R4.1 实施。原则：**平台专属代码集中在 `src/main/platform/<name>.js`**，`index.js` 按
+> `process.platform` 分发；注入引擎、控制面、插件宿主、载荷本就平台无关，一律不动。
+> 诚实边界先行：本仓库的验证环境是 macOS——win32 / linux 代码路径以**纯函数单测**
+> （fixture 驱动的解析器）守住，真机验收以 checklist 交付（docs/platform-checklist.md），
+> UI 对平台失败显式报错，绝不静默。
+
+## H.1 能力矩阵
+
+| 能力 | darwin | win32 | linux |
+|---|---|---|---|
+| 已安装应用发现 | `/Applications` 深扫 `.app` + Info.plist | ①运行进程反推（tasklist → exe 路径 → 同目录 `resources/*.asar`）②安装目录浅扫（`%LocalAppData%\Programs`、两个 ProgramFiles，两层） | ①`/proc/<pid>/exe` readlink → 同上 ②`/usr/share/applications/*.desktop` 的 `Exec=` 解析；UI 标注「未运行的应用可能发现不全」 |
+| 端口归属 / target 归属 | 同一套逻辑（UA / URL / 内核指纹 / 路径），URL 匹配按平台分隔符与百分号编码（win32 `file:///C:/...`） | 同左 | 同左 |
+| 优雅退出 | osascript quit（TCC）→ SIGTERM → SIGKILL 三级 | `taskkill /pid <pid>`（发 WM_CLOSE）→ `taskkill /F /T` 两级 | SIGTERM → SIGKILL 两级（无桌面协议参与，风险提示更醒目） |
+| 进程枚举 | ps → pgrep 兜底 | `tasklist /fo csv /nh`（**禁 WMI 周期轮询**：同类工具的 WmiPrvSE 持续高 CPU 事故） | ps |
+| appSupport 根 | `~/Library/Application Support/cdp-enhancer` | `%APPDATA%\cdp-enhancer`（`process.env.APPDATA`） | `$XDG_CONFIG_HOME/cdp-enhancer` 或 `~/.config/cdp-enhancer` |
+| e2e Chrome 路径 | `/Applications/Google Chrome.app`（现状） | ProgramFiles 候选 + `CDE_E2E_CHROME` env | google-chrome / chromium / chromium-browser 候选 + env |
+| 打包 | dmg（现状） | nsis（x64；无签名有 SmartScreen 提示，分发说明写清） | AppImage + deb（Electron 沙盒：chrome-sandbox SUID 或 `--no-sandbox` 取舍写入打包说明） |
+
+## H.2 抽象层接口（`src/main/platform/`）
+
+```js
+// index.js 按 process.platform 分发到 darwin.js / win32.js / linux.js；统一导出：
+{
+  id: 'darwin' | 'win32' | 'linux',
+  scanInstalledApps(): Promise<App[]>,      // 现有三级分类（A/B/C）语义不变
+  quitAppGraceful(app): Promise<{ ok, method }>,   // 平台第一级优雅退出（AppleScript / taskkill / SIGTERM）
+  killTree(pid): Promise<void>,                    // 最后手段
+  listProcesses(): Promise<Array<{ pid, command }>>,    // 失败必须可被上层感知（B.3：拒绝增强而非硬来）
+  chromeCandidates(): string[],                    // e2e / 探测用
+}
+```
+
+- scanner / launcher 现有 mac 逻辑**原样迁入 darwin.js**，行为零变化（测试不回退是硬约束）；
+  扫描缓存键里的 `DETECT_VERSION` 随规则变化 +1（B.4 教训）。
+- `spawnEnv()` 的 NODE_OPTIONS / `CODEBUDDY_*` 剔除三平台通用，不进平台层。
+- `shared/prefs.js` 与 `util.appSupportDir()` 的目录解析收口到平台层（dev.mjs 里硬编码的
+  `~/Library/...` 同步修掉——它是 Windows 下的真 bug）。
+
+## H.3 Windows 特有注意
+
+- WM_CLOSE 对 Electron 应用 = 关窗口，能否触发应用保存流程取决于应用自身 ——「以增强模式
+  打开」的危险确认文案在 win32 上加强一档。
+- 杀软误报面小（零内存注入，纯 CDP HTTP/WS），但 nsis 无签名有 SmartScreen 警告。
+- tasklist CSV 解析注意：字段内逗号包裹于引号、非 ASCII 编码（chcp 936）——解析器按
+  RFC4180 处理并做 fixture 单测。
+- `wmic` 在 Win11 24H2 起被移除——不用它，只用 tasklist。
+
+## H.4 Linux 特有注意
+
+- Electron 应用沙盒：目标应用常以 `--no-sandbox` 或 SUID chrome-sandbox 运行，发现与
+  附着不受影响；本工具自身的打包（AppImage/deb）要处理 chrome-sandbox 权限或文档写明。
+- `.desktop` 的 `Exec=` 可能带参数/占位符（`%U` 等）与引号，解析只取可执行路径并验证存在。
+- 部分发行版 Wayland 下 `document.hasFocus()` 信号可能不可靠 —— main 视图判定退回
+  可见性 + 面积（现有逻辑已按序降级，无需改）。
+
+## H.5 抽象层分发的同步契约（2026-12-16 e2e 抓到的回归）
+
+`platform/index.js` 的 `fwd()` 包装器把所有方法变成返回 Promise 的异步转发。纯函数
+（`pathMatchesUrl` / `spawnCwd` / `defaultPathPrepend`）经它转发后在**同步布尔 / 字符串
+上下文**里使用时，Promise 恒为真值：
+
+- `scanner.js` 的 `pathMatchesUrl(u, p) || tokens.some(...)` → `pathHit` 恒 true，
+  任何应用对任何 URL 白得 3 分 → **复用端口的严格门槛（3 分）被架空**——正是 §3.2
+  「同类工具把注入发进 Antigravity」的那道闸门（e2e「复用端口时门槛提高到 3 /
+  非目标应用被拒绝」两条断言当场抓住）；
+- `launcher.js` 的 `cwd: platform.spawnCwd()` 会把 Promise 传给 spawn（A 类增强
+  必 throw）——e2e 的靶子走 B 类零重启分支没跑到 spawn，**漏网**；
+- `spawnEnv` 的 PATH 前置段变成 `[object Promise]:...`（静默腐蚀环境）。
+
+**修复与守则**：纯函数一律在 `index.js` 做同步分发（与 `appDataRoot()` 同款模式，
+各平台模块保留同名实现，`test/platform.mjs` 有对账断言 + 严格 `typeof === 'boolean'`
+守卫）；异步只留给真做 I/O 的方法。守则推广到所有平台抽象层：**纯函数同步分发、
+I/O 异步转发，混用必加 typeof 守卫**。另一个教训：e2e 只覆盖 B 类分支，A 类的
+spawn 链路（退出 → 重启）在 e2e 里没有真机级覆盖——它依赖人工验收（checklist §3）。
+
+## G.9 浅色玻璃在深色宿主上发灰 + prefs 多写者漂移（2026-12-25 真机实测）
+
+用户在 WorkBuddy（深色宿主）注入后切浅色，面板变成一整片 **#cccccc 脏灰**：
+`--cde-glass: rgba(255,255,255,.78)` 叠在 rgb(24,24,24) 上，0.78×255 + 0.22×24 ≈ 204，
+数学与 CDP 截图像素采样完全吻合。dev 预览页底是浅色，暴露不出来——**玻璃透明度必须在
+最深的宿主上验收**。修复：浅色主题 glass 提到 0.92 / 0.88（深底上 ≈ #ececec，浅底上
+几乎纯白，blur 保留玻璃感）；深色玻璃在深色宿主上无此问题，保持 0.78。
+
+同轮发现 prefs 的**多写者漂移**：控制台、注入面板、主进程三方各持一份内存态，
+都写 `ui-prefs.json`——面板循环主题后，控制台主题页仍显示旧选中态（用户图2）；
+反向同理。当时的止损方案 = 推送 + 双向轮询；但竞态修复始终追不上写者数量增长（控制台主题页、
+面板循环、徽标显隐、面板尺寸、activeTab……每一个键都是一条潜在的漂移路径），同日
+用户裁决：**不再联动，主题彻底解耦**。最终方案 = prefs schema v4.1：`themeMode /
+accent / blur` 拆为 `console.*` 与 `panel.*` 两套独立命名空间（loadPrefs 的
+migrateLegacy 自动迁移旧文件），同步机制全部拆除（推送、采纳轮询、preload
+onPrefsChanged）。解耦后跨界写入整类消失——「面板改了控制台不动 / 控制台改了面板不动」
+从 bug 变成文档化的预期行为。`badge`（位置/显隐）与插件状态仍是共享键（控制台设置页
+与面板首页是同一状态的合法视图），它们的远端跟随保留。
+
+诊断方法论：注入面板的 Shadow DOM 是 closed 的，但宿主节点 `.cde-root` 在主世界 DOM、
+closed shadow 可用 CDP `DOM.getDocument({pierce:true})` 穿透读属性，配
+`Page.captureScreenshot` + 像素采样，可以做到**不碰用户鼠标、不重启宿主**的精确
+取证与修复验证（本轮全程零打扰完成）。

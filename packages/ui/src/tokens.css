@@ -1,0 +1,187 @@
+/*
+ * cdp-enhancer 设计令牌 · 深浅双主题。
+ *
+ * 用法：在根元素上设 data-cde-theme="dark|light" 与 data-cde-accent="<id>"。
+ * 控制台：index.html 的 <html> 上设属性；注入浮层：Shadow DOM 内的 .root 上设属性
+ * （属性选择器在 Shadow DOM 内正常生效，因为 .root 本身在 shadow tree 里）。
+ *
+ * 约束：
+ *  - 面板底色必须带 alpha（玻璃前提）；两套主题的文本对比都 ≥ 4.5:1。
+ *  - 不加载 Web 字体：浮层注入第三方应用要过 CSP，控制台要离线可用。
+ *  --cde-accent-rgb 用空格分隔，便于 rgba(var(--cde-accent-rgb) / .18) 这类透明度组合。
+ */
+
+:root,
+[data-cde-theme='dark'],
+[data-cde-theme='light'] {
+  /* 结构性令牌（圆角 / 字体 / 字号 / 动效）必须对深浅两套都生效——
+     注入浮层在 Shadow DOM 里 :root 永远不匹配（它指向宿主文档的 html），
+     若只写在 :root/[data-cde-theme='dark'] 组里，浅色模式下面板的
+     border-radius / font-size 会因变量缺失而塌到 0 / 16px 默认
+     （2026-12-25 WorkBuddy 真机实测：浅色无圆角 + 字体大一圈）。 */
+  --cde-radius: 12px;
+  --cde-radius-2: 8px;
+  --cde-radius-3: 6px;
+  --cde-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --cde-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --cde-fs-xs: 11px;
+  --cde-fs-sm: 12px;
+  --cde-fs: 13px;
+  --cde-fs-md: 14px;
+  --cde-fs-lg: 16px;
+  --cde-motion: 180ms;
+  --cde-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root,
+[data-cde-theme='dark'] {
+  color-scheme: dark;
+  --cde-bg: #0c0f1d;
+  --cde-bg-2: #131729;
+  --cde-surface: rgba(255, 255, 255, 0.06);
+  --cde-surface-2: rgba(255, 255, 255, 0.1);
+  --cde-surface-3: rgba(255, 255, 255, 0.14);
+  --cde-border: rgba(255, 255, 255, 0.1);
+  --cde-border-2: rgba(255, 255, 255, 0.18);
+  --cde-text: #eef0f8;
+  --cde-text-2: #a3a8bf;
+  --cde-text-3: #6b7089;
+  --cde-ok: #34d399;
+  --cde-ok-rgb: 52 211 153;
+  --cde-warn: #fbbf24;
+  --cde-warn-rgb: 251 191 36;
+  --cde-err: #fb7185;
+  --cde-err-rgb: 251 113 133;
+  --cde-info: #60a5fa;
+  --cde-info-rgb: 96 165 250;
+  --cde-glass: rgba(14, 17, 32, 0.78);
+  --cde-glass-2: rgba(20, 24, 44, 0.72);
+  --cde-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --cde-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --cde-blur: 18px;
+}
+
+[data-cde-theme='light'] {
+  color-scheme: light;
+  --cde-bg: #f4f5fb;
+  --cde-bg-2: #ebeef7;
+  --cde-surface: rgba(255, 255, 255, 0.72);
+  --cde-surface-2: rgba(255, 255, 255, 0.92);
+  --cde-surface-3: #ffffff;
+  --cde-border: rgba(15, 20, 40, 0.1);
+  --cde-border-2: rgba(15, 20, 40, 0.18);
+  --cde-text: #141828;
+  --cde-text-2: #5a6078;
+  --cde-text-3: #8a90a8;
+  --cde-ok: #059669;
+  --cde-ok-rgb: 5 150 105;
+  --cde-warn: #d97706;
+  --cde-warn-rgb: 217 119 6;
+  --cde-err: #e11d48;
+  --cde-err-rgb: 225 29 72;
+  --cde-info: #2563eb;
+  --cde-info-rgb: 37 99 235;
+  /* 玻璃不透明度必须高：浅色玻璃叠在深色宿主（rgba(255,255,255,.78) × rgb(24,24,24)
+     = #cccccc 一整片脏灰，2026-12-25 WorkBuddy 真机实测）。0.92 时深底上 ≈ #ececec，
+     接近纯白且保留一丝透感；浅色宿主上则几乎是白玻璃。 */
+  --cde-glass: rgba(255, 255, 255, 0.92);
+  --cde-glass-2: rgba(255, 255, 255, 0.88);
+  --cde-shadow: 0 12px 32px rgba(20, 24, 40, 0.14);
+  --cde-shadow-sm: 0 2px 8px rgba(20, 24, 40, 0.1);
+  --cde-blur: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-cde-theme] {
+    --cde-motion: 0ms;
+  }
+}
+
+/* ----------------------------- 强调色（六选） ----------------------------- */
+
+[data-cde-accent='violet'],
+:root:not([data-cde-accent]) {
+  --cde-accent: #7c3aed;
+  --cde-accent-2: #6366f1;
+  --cde-accent-rgb: 124 58 237;
+}
+[data-cde-accent='blue'] {
+  --cde-accent: #2563eb;
+  --cde-accent-2: #0891b2;
+  --cde-accent-rgb: 37 99 235;
+}
+[data-cde-accent='emerald'] {
+  --cde-accent: #059669;
+  --cde-accent-2: #0d9488;
+  --cde-accent-rgb: 5 150 105;
+}
+[data-cde-accent='rose'] {
+  --cde-accent: #e11d48;
+  --cde-accent-2: #db2777;
+  --cde-accent-rgb: 225 29 72;
+}
+[data-cde-accent='amber'] {
+  --cde-accent: #d97706;
+  --cde-accent-2: #ea580c;
+  --cde-accent-rgb: 217 119 6;
+}
+[data-cde-accent='mono'] {
+  --cde-accent: #64748b;
+  --cde-accent-2: #475569;
+  --cde-accent-rgb: 100 116 139;
+}
+
+/* 深色主题下强调色作为文字 / 图标色要提亮；浅色主题直接用主值。
+   --cde-accent-soft 用于强调底色，--cde-accent-border 用于强调描边。 */
+[data-cde-theme='dark'] {
+  --cde-accent-text: #a78bfa;
+  --cde-accent-border: rgba(167, 139, 250, 0.45);
+}
+[data-cde-theme='dark'][data-cde-accent='blue'] {
+  --cde-accent-text: #60a5fa;
+  --cde-accent-border: rgba(96, 165, 250, 0.45);
+}
+[data-cde-theme='dark'][data-cde-accent='emerald'] {
+  --cde-accent-text: #34d399;
+  --cde-accent-border: rgba(52, 211, 153, 0.45);
+}
+[data-cde-theme='dark'][data-cde-accent='rose'] {
+  --cde-accent-text: #fb7185;
+  --cde-accent-border: rgba(251, 113, 133, 0.45);
+}
+[data-cde-theme='dark'][data-cde-accent='amber'] {
+  --cde-accent-text: #fbbf24;
+  --cde-accent-border: rgba(251, 191, 36, 0.45);
+}
+[data-cde-theme='dark'][data-cde-accent='mono'] {
+  --cde-accent-text: #94a3b8;
+  --cde-accent-border: rgba(148, 163, 184, 0.45);
+}
+[data-cde-theme='light'] {
+  --cde-accent-text: #6d28d9;
+  --cde-accent-border: rgba(109, 40, 217, 0.4);
+}
+[data-cde-theme='light'][data-cde-accent='blue'] {
+  --cde-accent-text: #1d4ed8;
+  --cde-accent-border: rgba(29, 78, 216, 0.4);
+}
+[data-cde-theme='light'][data-cde-accent='emerald'] {
+  --cde-accent-text: #047857;
+  --cde-accent-border: rgba(4, 120, 87, 0.4);
+}
+[data-cde-theme='light'][data-cde-accent='rose'] {
+  --cde-accent-text: #be123c;
+  --cde-accent-border: rgba(190, 18, 60, 0.4);
+}
+[data-cde-theme='light'][data-cde-accent='amber'] {
+  --cde-accent-text: #b45309;
+  --cde-accent-border: rgba(180, 83, 9, 0.4);
+}
+[data-cde-theme='light'][data-cde-accent='mono'] {
+  --cde-accent-text: #475569;
+  --cde-accent-border: rgba(71, 85, 105, 0.4);
+}
+[data-cde-theme] {
+  --cde-accent-soft: rgba(var(--cde-accent-rgb) / 0.14);
+}

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CDP Enhancer 浮层 · 开发预览</title>
+  <style>
+    /* 宿主应用示例页：给玻璃面板一个可透视、可对比的背景 */
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
+      color: #26292f;
+      background:
+        radial-gradient(1200px 500px at 15% -5%, #dbe4ff 0%, transparent 60%),
+        radial-gradient(900px 420px at 110% 15%, #ffd9ec 0%, transparent 55%),
+        linear-gradient(180deg, #f6f7fb 0%, #eef0f7 100%);
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 64px 32px 120px;
+    }
+    h1 { font-size: 28px; margin: 0 0 12px; }
+    h2 { font-size: 18px; margin: 28px 0 8px; }
+    p { line-height: 1.8; color: #4a4f5c; margin: 8px 0; }
+    input {
+      margin-top: 16px;
+      width: 320px;
+      padding: 9px 12px;
+      font-size: 14px;
+      border: 1px solid #c9cede;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.85);
+    }
+    .tag { display:inline-block; margin-top:20px; padding:3px 10px; border-radius:999px; background:#e5e9f5; color:#5a6078; font-size:12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>宿主应用示例页</h1>
+    <p>这是一个用于开发预览的假宿主页面。右下角的「增强」徽标与玻璃功能面板浮在它上面，
+       面板开了 backdrop-filter，移动面板位置就能看出毛玻璃效果。</p>
+    <p>导航轨在左侧：首页 / 插件功能页，底部是诊断、主题循环与关闭。
+       快捷操作网格来自 <code>window.__CDE_UI__.registerQuickAction</code> 的假数据。</p>
+    <h2>随便一点文字</h2>
+    <p>浮层注入第三方应用时要过宿主的 CSP，所以字体是系统栈、图标是内联 SVG，
+       深浅主题各有一套 CSS 变量。试试右上角的主题循环按钮，或在 URL 后加
+       <code>?theme=light</code> / <code>?theme=dark</code> 直接预览指定主题。</p>
+    <p>拖拽面板标题栏移动、拖右下角缩放（360–520 × 440–760），这些都会写进偏好并持久化。</p>
+    <input type="text" placeholder="在这里输入文字，验证面板收起时页面可正常交互" />
+    <span class="tag">dev.html · 开发预览 · apiBase 指向 47311（未连接时首页显示未连接）</span>
+  </main>
+
+  <script type="module">
+    // ① 造注入配置（与 payload.js buildPayload 的 __CDE_CONFIG__ 同形状）
+    const params = new URLSearchParams(location.search);
+    window.__CDE_CONFIG__ = {
+      version: 'dev',
+      apiBase: 'http://127.0.0.1:47311',
+      token: 'dev',
+      targetId: 'dev-target',
+      appId: 'com.example.demo',
+      role: 'main',
+    };
+    // ?theme=light|dark：预置偏好直接钉死主题（loadPrefs 在 dev 页优先读这个全局）
+    const theme = params.get('theme');
+    if (theme === 'light' || theme === 'dark') {
+      window.__CDE_PREFS_OVERRIDE__ = { themeMode: theme };
+    }
+
+    // ② 用与载荷序言同一份源码建功能注册表（两边不会漂移）
+    const { UI_REGISTRY_SOURCE } = await import('../../apps/desktop/src/shared/ui-registry.js');
+    const makeUI = new Function(UI_REGISTRY_SOURCE + '; return makeUI;')();
+    const UI = makeUI();
+    window.__CDE_UI__ = UI;
+
+    // ③ 预置 2 个假功能页（mount 往容器里写标题与几行文字）
+    const featureHtml = (title, lines) =>
+      `<div style="display:flex;flex-direction:column;gap:8px;">
+        <div style="font-size:14px;font-weight:600;color:var(--cde-text);">${title}</div>
+        ${lines.map((t) => `<div style="font-size:12px;color:var(--cde-text-2);line-height:1.7;">${t}</div>`).join('')}
+        <div style="margin-top:4px;padding:7px 10px;border:1px solid var(--cde-border);border-radius:6px;background:var(--cde-surface-2);font-size:11px;color:var(--cde-text-3);">
+          这是 dev.html 的假功能页：容器在浮层封闭 Shadow DOM 内，样式跟随 --cde-* 令牌。
+        </div>
+      </div>`;
+    UI.register({
+      id: 'dev.demo.feature-a',
+      pluginId: 'com.cdp-enhancer.element-picker',
+      pluginName: '元素检查',
+      title: '元素检查',
+      icon: 'mouse-pointer',
+      order: 10,
+      mount(el) { el.innerHTML = featureHtml('元素检查（假页）', ['悬停高亮、点击取选择器、复制。', '真实功能由插件提供，这里只演示挂载。']); },
+      unmount() {},
+    });
+    UI.register({
+      id: 'dev.demo.feature-b',
+      pluginId: 'com.cdp-enhancer.net-monitor',
+      pluginName: '网络监听',
+      title: '网络监听',
+      icon: 'network',
+      order: 20,
+      mount(el) { el.innerHTML = featureHtml('网络监听（假页）', ['请求列表、详情、HAR 导出。', '整屏模式（头部按钮）给这类页留大视野。']); },
+      unmount() {},
+    });
+
+    // ④ 预置 2 个快捷操作 + 1 条额外快捷键（注册表 v4 已定稿，直接调用真方法）
+    UI.registerQuickAction({
+      id: 'pick',
+      pluginId: 'com.cdp-enhancer.element-picker',
+      pluginName: '元素检查',
+      title: '拾取元素',
+      icon: 'mouse-pointer',
+      order: 10,
+      run() {
+        document.title = '拾取元素（demo 触发）';
+        console.log('[dev] quickAction: 拾取元素');
+      },
+    });
+    UI.registerQuickAction({
+      id: 'pause',
+      pluginId: 'com.cdp-enhancer.net-monitor',
+      pluginName: '网络监听',
+      title: '暂停抓包',
+      icon: 'pause',
+      badge: '3',
+      order: 20,
+      run() {
+        console.log('[dev] quickAction: 暂停抓包');
+      },
+    });
+    UI.registerShortcut({
+      combo: 'Mod+Shift+K',
+      pluginId: 'dev.demo',
+      pluginName: '演示',
+      title: '示例快捷键',
+      handler() { console.log('[dev] Mod+Shift+K 触发'); },
+    });
+
+    // ⑤ 加载浮层本体
+    await import('./src/main.js');
+
+    // ⑥ 预览态参数：?panel=open 直接展开面板；?tab=<功能id> 再切到该功能页。
+    //    用于无头浏览器截图（无法点击）与快速预览。
+    if (params.get('panel') === 'open' || params.get('tab')) {
+      window.__CDE_WIDGET__?.togglePanel(true);
+    }
+    const wantTab = params.get('tab');
+    if (wantTab) window.__CDE_UI__?.open(wantTab);
+  </script>
+</body>
+</html>

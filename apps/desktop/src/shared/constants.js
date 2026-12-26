@@ -10,6 +10,13 @@ export const APP_VERSION = '0.1.0';
 export const CONTROL_PORT_DEFAULT = 47311;
 export const CONTROL_PORT_TRIES = 20;
 
+/**
+ * 控制台「开发文档」按钮打开的地址（文档站「插件开发」分区）。
+ * 文档站未发布 / 不可达时回退到仓库内的 docs/PLUGIN_DEV.md（见 main/index.js 的 openDocs）；
+ * 可用环境变量 CDE_DOCS_URL 覆盖。
+ */
+export const DOCS_URL = 'https://tingke.github.io/cdp-enhancer/plugin/';
+
 /** 分配给被增强应用的 CDP 端口池 */
 export const CDP_PORT_MIN = 9600;
 export const CDP_PORT_MAX = 9699;
@@ -77,7 +84,7 @@ export const VIEW_ROLE = {
   focusedWeight: 1e11,
 };
 
-/** 注入重试节奏（采纳 WorkDaddy 的实测值） */
+/** 注入重试节奏（采纳同类工具的实测值） */
 export const INJECT_RETRY = {
   manual: { tries: 5, firstDelay: 120, nextDelay: 300 },
   auto: { tries: 1, firstDelay: 120, nextDelay: 300 },
@@ -107,9 +114,26 @@ export const TIMEOUT = {
 export const CAPABILITIES = {
   'page.dom': '读写被注入页面的 DOM',
   'page.main': '在主世界执行，可读写页面自身的 JS 变量（高风险）',
+  'page.css': '向被注入页面注入样式（可改变页面外观）',
   'ui.panel': '在被注入页面创建独立浮层面板 / toast',
-  'ui.menu': '在增强徽标的「功能面板」里注册一个功能页',
+  'ui.menu': '在增强徽标的「功能面板」里注册功能页与快捷操作',
+  shortcut: '注册快捷键（仅在宿主文档有焦点时生效）',
   storage: '插件私有持久化存储',
   net: '发起网络请求',
+  cdp: 'main 侧：通过框架句柄驱动目标应用的 CDP（Network / Fetch 等域，高风险）',
   fs: '访问文件系统（高风险）',
+};
+
+/** 能力的风险等级（控制台芯片配色、文档用）：low / mid / high */
+export const CAPABILITY_RISK = {
+  'page.dom': 'mid',
+  'page.main': 'high',
+  'page.css': 'mid',
+  'ui.panel': 'low',
+  'ui.menu': 'low',
+  shortcut: 'low',
+  storage: 'low',
+  net: 'mid',
+  cdp: 'high',
+  fs: 'high',
 };

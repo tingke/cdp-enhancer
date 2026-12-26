@@ -1,6 +1,7 @@
 # electron-builder 打包配置（从 apps/desktop 目录运行，路径相对 apps/desktop）
-# 注意：App Sandbox 必须关闭 —— 沙箱内无法 spawn 其他应用、无法监听本地端口，
-# 这正是本工具的全部工作内容。代价是无法上架 Mac App Store。
+# 注意：下面「App Sandbox 必须关闭」的取舍仅适用于 mac（沙箱内无法 spawn 其他
+# 应用、无法监听本地端口，这正是本工具的全部工作内容；代价是无法上架
+# Mac App Store）。win / linux 没有 Sandbox 概念，不配 mac 专属项。
 appId: com.tingke.cdp-enhancer
 productName: CDP Enhancer
 directories:
@@ -25,3 +26,34 @@ mac:
   extendInfo:
     NSAppleEventsUsageDescription: 需要向目标应用发送 AppleScript 退出指令，以便以增强模式重新打开它。
 darkModeSupport: true
+# Windows：NSIS 安装包（x64）。
+# 无签名 → 首次安装会弹 SmartScreen「未知发布者」警告，属预期行为；
+# 正式分发需代码签名证书（普通证书 + 累积信誉，或 EV 证书直接消除警告），
+# 到时候在 win 下补 signingHashAlgorithms / certificateFile 等签名配置。
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  nsis:
+    oneClick: false
+    allowToChangeInstallationDirectory: true
+# Linux：AppImage + deb（x64）。
+# Electron 沙盒注意（附录 H.4）：AppImage 的 chrome-sandbox 需 SUID root，
+# 否则要以 --no-sandbox 运行；deb 可在 postinst 里处理 chrome-sandbox 权限。
+# 该取舍已写入 website/guide/limitations.md 与 docs/platform-checklist.md，
+# 首次 Linux 发版前须真机验收。
+linux:
+  category: Development
+  desktop:
+    Name: CDP Enhancer
+    Comment: Chromium 内核应用增强框架
+    Terminal: false
+    Categories: Development;
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64

@@ -11,6 +11,9 @@ dist/
 # 打包输出
 release/
 
+# e2e 每次运行重写的截图（可再生，不随仓库提交）
+test/e2e-screenshot.png
+
 # 日志 / 临时
 *.log
 .DS_Store
@@ -24,3 +27,10 @@ apps/desktop/plugins/*
 !apps/desktop/plugins/com.cdp-enhancer.element-picker/
 !apps/desktop/plugins/com.cdp-enhancer.net-monitor/
 !apps/desktop/plugins/*/dist/
+
+# 本地临时产物（调试 / 验证）
+.tmp/
+
+# 各包的验证截图是可再生的工作素材（README 引用的是 docs/screenshots/ 里的副本）
+packages/*/screenshots/
+apps/desktop/plugins/*/screenshots/
