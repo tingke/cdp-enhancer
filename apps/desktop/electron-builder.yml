@@ -4,6 +4,8 @@
 # Mac App Store）。win / linux 没有 Sandbox 概念，不配 mac 专属项。
 appId: com.tingke.cdp-enhancer
 productName: CDP Enhancer
+# pnpm workspace 把 electron 提升到根 node_modules，builder 从桌面目录解析不到；显式钉版本
+electronVersion: 44.3.0
 directories:
   output: ../../release
   buildResources: build
@@ -16,7 +18,7 @@ files:
 asar: true
 mac:
   category: public.app-category.developer-tools
-  identity: null # 开发期 ad-hoc 签名；分发需开发者证书 + 公证
+  identity: "-" # ad-hoc 签名（无证书时的兜底），让 bundle id 与签名一致；正式分发需开发者证书 + 公证
   hardenedRuntime: false
   target:
     - target: dmg
@@ -25,7 +27,7 @@ mac:
         - x64
   extendInfo:
     NSAppleEventsUsageDescription: 需要向目标应用发送 AppleScript 退出指令，以便以增强模式重新打开它。
-darkModeSupport: true
+  darkModeSupport: true
 # Windows：NSIS 安装包（x64）。
 # 无签名 → 首次安装会弹 SmartScreen「未知发布者」警告，属预期行为；
 # 正式分发需代码签名证书（普通证书 + 累积信誉，或 EV 证书直接消除警告），
@@ -35,9 +37,10 @@ win:
     - target: nsis
       arch:
         - x64
-  nsis:
-    oneClick: false
-    allowToChangeInstallationDirectory: true
+# electron-builder 26 起 NSIS 选项在顶层，与 win 平级
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
 # Linux：AppImage + deb（x64）。
 # Electron 沙盒注意（附录 H.4）：AppImage 的 chrome-sandbox 需 SUID root，
 # 否则要以 --no-sandbox 运行；deb 可在 postinst 里处理 chrome-sandbox 权限。
@@ -46,10 +49,11 @@ win:
 linux:
   category: Development
   desktop:
-    Name: CDP Enhancer
-    Comment: Chromium 内核应用增强框架
-    Terminal: false
-    Categories: Development;
+    entry:
+      Name: CDP Enhancer
+      Comment: Chromium 内核应用增强框架
+      Terminal: false
+      Categories: Development;
   target:
     - target: AppImage
       arch:

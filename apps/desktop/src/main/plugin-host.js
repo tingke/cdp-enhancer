@@ -239,6 +239,9 @@ export class PluginHost {
   /** dist 是否比 src 旧（提示"改了没构建"） */
   #isStale(dir) {
     try {
+      // 打包后（asar 内）所有条目的 mtime 都是归档时间，晚于 .build-info.json 的 builtAt，
+      // 拿它和构建时间比必然误报 stale —— 只对源码目录（dev 树）做 mtime 判定。
+      if (String(dir).includes('.asar')) return false;
       const info = JSON.parse(fs.readFileSync(path.join(dir, 'dist', '.build-info.json'), 'utf8'));
       const builtAt = Date.parse(info.builtAt);
       if (!Number.isFinite(builtAt)) return true;

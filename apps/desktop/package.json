@@ -2,6 +2,8 @@
   "name": "@cdp-enhancer/desktop",
   "version": "0.1.0",
   "private": true,
+  "description": "CDP Enhancer 桌面端：扫描本机 Chromium 内核应用，以增强模式打开并注入插件化浮层",
+  "author": "tingke",
   "license": "MIT",
   "type": "module",
   "main": "src/main/index.js",
@@ -14,6 +16,7 @@
     "@cdp-enhancer/plugin-sdk": "workspace:*",
     "@cdp-enhancer/ui": "workspace:*",
     "electron": "^44.3.0",
+    "electron-builder": "^26.18.0",
     "vue": "^3.5.13"
   }
 }

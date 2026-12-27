@@ -21,11 +21,13 @@
 - **平台抽象层**：macOS / Windows / Linux 三平台实现与纯函数单测；真机验收清单
 - **文档与工程化**：VitePress 文档站（GitHub Pages）、设计文档、路线图、CI（单测 / e2e / 文档构建）、
   Issue / PR 模板、行为准则与安全政策
+- **可分发应用**：`electron-builder` 打包配置与自定义应用图标；macOS arm64 zip 随 GitHub Release 发布
+  （ad-hoc 签名）；修复打包态内置插件被误报 stale 的问题
 
 ### Known limitations
 
 - macOS 为当前验证环境；Windows / Linux 真机验收尚未完成
-- 打包与代码签名 / 公证尚未纳入发布流程
+- 目前只发布 macOS arm64 包（ad-hoc 签名，未公证）；Windows / Linux 安装包与正式签名 / 公证待做
 - `fs` capability 已登记但尚无 API 字段
 - CDP 调试端口本身无鉴权（协议限制）
 

@@ -103,7 +103,16 @@
 - **pnpm** 10.18（`packageManager` 已锁定）
 - 一个 Chromium 内核目标应用；运行 e2e 需要本机装有 Chrome / Chromium
 
-### 三步启动
+### 下载安装（macOS，无需 Node）
+
+到 [Releases](https://github.com/tingke/cdp-enhancer/releases/latest) 下载 `CDP Enhancer-<版本>-arm64-mac.zip`
+（Apple Silicon），解压后把 **CDP Enhancer.app** 拖进「应用程序」即可使用。首次打开可能需要在
+「系统设置 → 隐私与安全性」里放行（未公证的 ad-hoc 签名应用）。
+
+> 目前只提供 macOS arm64 包；Windows / Linux 与 Intel Mac 需按下面的源码方式运行（对应平台的
+> 真机验收尚未完成，见[平台支持与验证状态](#平台支持与验证状态)）。
+
+### 从源码启动（三平台开发）
 
 ```bash
 git clone https://github.com/tingke/cdp-enhancer.git
@@ -304,6 +313,7 @@ pnpm plugin:build                                  # 构建所有插件的 dist/
 - **「启动器 + 主进程」结构**的部分应用无法增强（调试端口落在启动器进程上）
 - **CDP 端口本身无鉴权**（协议限制），端口段 9600–9699 只缓解不根治；交付形态建议未来切 `--remote-debugging-pipe`
 - **未开 App Sandbox** ⇒ 无法上架 Mac App Store
+- **macOS 安装包只做 ad-hoc 签名、未公证**：首次打开需在「系统设置 → 隐私与安全性」放行；正式分发需开发者证书 + 公证
 - Windows 安装包未签名，首次安装会弹 SmartScreen 警告
 
 完整清单与逐条解释见[文档站 · 已知限制与坑](website/guide/limitations.md)。
@@ -329,6 +339,15 @@ pnpm docs:build   # 文档站构建校验
 
 > e2e 需要图形会话或 headless Chrome；受限环境可用 `CDE_E2E_NO_SANDBOX=1`，Chrome 路径用 `CDE_E2E_CHROME` 指定。
 > 只跑某一部分：`pnpm test:plugin` / `test:host` / `test:platform` / `test:assets` / `test:plugins`。
+
+### 打安装包
+
+```bash
+pnpm --filter @cdp-enhancer/desktop run dist     # 当前平台；mac 产出 dmg / zip，win 产出 NSIS，linux 产出 AppImage + deb
+```
+
+需要先 `pnpm build`；输出在 `release/`。`pnpm --filter @cdp-enhancer/desktop exec electron-builder --mac zip` 可只打 zip。
+无证书环境使用 ad-hoc 签名（`identity: "-"`）；正式分发需配置开发者证书与公证。
 
 ## 路线图
 

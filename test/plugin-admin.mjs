@@ -86,6 +86,30 @@ check(
     view.every((p) => 'hasPage' in p && 'hasMain' in p && 'enabled' in p && 'source' in p),
 );
 check('list() 不泄漏插件源码', view.every((p) => !('pageCode' in p) && !('mainFile' in p)));
+// 打包态（路径里带 .asar）里所有文件的 mtime 都是归档时间，不可用于 stale 判定；
+// 否则 asar 内的内置插件全部被误报为 STALE（v0.1.0 首次打包实测）。
+{
+  const asarPath = path.join(tmp, 'fake.asar', 'plugins', 'test.asar-probe');
+  const asarDir = path.join(tmp, 'fake.asar', 'plugins');
+  const probeDir = path.join(asarDir, 'test.asar-probe');
+  fs.mkdirSync(path.join(probeDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(probeDir, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(probeDir, 'manifest.json'), JSON.stringify({
+    id: 'test.asar-probe', name: 'asar probe', version: '1.0.0', apiVersion: 1,
+    entry: { page: 'src/page.ts' },
+  }));
+  fs.writeFileSync(path.join(probeDir, 'src', 'page.ts'), 'export default {};\n');
+  fs.writeFileSync(path.join(probeDir, 'dist', 'page.mjs'), 'export default {};\n');
+  // builtAt 让它成为「过去」，src mtime = 现在 → 未打包时会被判 stale
+  fs.writeFileSync(path.join(probeDir, 'dist', '.build-info.json'), JSON.stringify({ builtAt: new Date(0).toISOString() }));
+  const asarHost = new PluginHost({ dirs: [asarDir], stateFile: path.join(tmp, 'asar-state.json'), trashDir: path.join(tmp, 'asar-trash') });
+  process.env.CDE_DEV_ORIGIN = 'http://127.0.0.1:1';
+  await asarHost.load();
+  const pp = asarHost.list().find((p) => p.id === 'test.asar-probe');
+  check('asar 内的插件不因归档 mtime 误报 stale', pp?.module === 'built', `module=${pp?.module}`);
+  await asarHost.stopMain?.();
+  void asarPath;
+}
 check(
   'list() 的 module 字段存在且取值合法（dev/built/stale/null）',
   view.every((p) => 'module' in p && ['dev', 'built', 'stale', null].includes(p.module)),
