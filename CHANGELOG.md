@@ -3,7 +3,7 @@
 本文件记录面向用户的重要变更；格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.1.2] - 2026-12-28
 
 ### Changed（性能：稳态开销大幅下降，交互减步骤）
 
@@ -46,6 +46,7 @@
   校验后矩阵构建 macOS（arm64 / x64 dmg+zip）、Windows（NSIS）、Linux（AppImage / deb），
   产物自动附到 GitHub Release
 
+[0.1.2]: https://github.com/tingke/cdp-enhancer/releases/tag/v0.1.2
 [0.1.1]: https://github.com/tingke/cdp-enhancer/releases/tag/v0.1.1
 
 ## [0.1.0] - 2026-12-26
