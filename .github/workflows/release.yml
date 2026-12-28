@@ -80,7 +80,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           pnpm --filter @cdp-enhancer/desktop exec electron-builder \
-            --${{ matrix.platform }} --${{ matrix.arch }} ${{ matrix.targets }} --publish never
+            --${{ matrix.platform }} ${{ matrix.targets }} --${{ matrix.arch }} --publish never
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
