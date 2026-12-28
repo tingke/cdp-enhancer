@@ -3,6 +3,16 @@
 本文件记录面向用户的重要变更；格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] - 2026-12-28
+
+### Added
+
+- 三平台安装包自动构建与发布：推送 `v*` tag 触发 Release workflow，
+  校验后矩阵构建 macOS（arm64 / x64 dmg+zip）、Windows（NSIS）、Linux（AppImage / deb），
+  产物自动附到 GitHub Release
+
+[0.1.1]: https://github.com/tingke/cdp-enhancer/releases/tag/v0.1.1
+
 ## [0.1.0] - 2026-12-26
 
 首个公开预发布版本。核心链路（扫描 → 增强 → 注入 → 插件 → 还原）已闭环，插件 API 仍可能演进。

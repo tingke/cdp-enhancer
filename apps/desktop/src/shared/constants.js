@@ -4,7 +4,7 @@
 
 export const APP_ID = 'com.tingke.cdp-enhancer';
 export const APP_NAME = 'CDP Enhancer';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.1.1';
 
 /** 控制面端口（单例，被占用时向上找一个） */
 export const CONTROL_PORT_DEFAULT = 47311;
