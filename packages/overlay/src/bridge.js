@@ -221,10 +221,46 @@ export async function pollPrefs() {
   if (themeChanged) applyTheme();
 }
 
+/**
+ * 宿主推送的远端偏好（事件驱动，性能优化）：控制台/另一端改了偏好时宿主直接
+ * evaluate 调到这里，页面不再依赖 3s 盲轮询才发现变化。
+ * 返回 true = 已接收（宿主可据此判断送达）；本地有防抖未落盘的 pendingPatch 时
+ * 跳过 —— 旧远端值会把「待写入」的语义滚回去。没送达的实例靠兜底轮询最终收敛。
+ */
+export function receiveRemote(prefs) {
+  if (!prefs || typeof prefs !== 'object') return false;
+  if (Object.keys(pendingPatch ?? {}).length) return false;
+  const json = JSON.stringify(prefs);
+  if (json === lastRemotePrefsJson) return true; // 同一版本重复推送：按已送达处理（幂等）
+  lastRemotePrefsJson = json;
+  const merged = deepMerge(state.prefs, prefs);
+  const themeChanged =
+    merged.panel.themeMode !== state.prefs.panel.themeMode || merged.panel.accent !== state.prefs.panel.accent;
+  state.prefs = merged;
+  if (themeChanged) applyTheme();
+  return true;
+}
+
 function startPrefsPoll() {
   if (prefsPollTimer) return;
-  prefsPollTimer = setInterval(() => pollPrefs().catch(() => {}), 3000);
+  // 10s 只是兜底：正常路径是宿主经 broadcastPrefs 推送（eval receiveRemote）。
+  // 推送在页面隐藏/节流时可能不达，兜底轮询保证最终一致；3s→10s 把浮层
+  // 每小时对控制面的请求从 1200 次降到 360 次。
+  prefsPollTimer = setInterval(() => pollPrefs().catch(() => {}), 10_000);
   prefsPollTimer.unref?.();
+}
+
+/**
+ * 停掉远端偏好轮询。必须在浮层 destroy 时调用：
+ * 每次重注入（角色翻转 / 页面刷新 / 热重载 / 插件启停）都会整体重跑载荷，
+ * 老实例若不在这里收掉 3s 定时器，闭包会把整个旧 Vue 应用钉在内存里，
+ * 且老实例继续每 3s fetch 一次控制面 —— 挂机越久、重注入越多，泄漏越大。
+ */
+export function stopPrefsPoll() {
+  if (prefsPollTimer) {
+    clearInterval(prefsPollTimer);
+    prefsPollTimer = null;
+  }
 }
 
 /* ----------------------------- 主题（契约 §4.3） ----------------------------- */

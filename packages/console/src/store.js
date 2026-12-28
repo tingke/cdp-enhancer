@@ -356,15 +356,41 @@ export function useStore() {
       return null;
     },
 
+    /**
+     * 宿主推送（事件驱动，性能优化）：主进程在状态变化时一次性推全量镜像
+     * （status/logs/plugins/prefs）。没有这层，控制台只能靠高频轮询发现变化，
+     * 挂机一天要空拉几万次 IPC。推送丢失由 start() 里的兜底轮询收敛。
+     */
+    applyPush(data) {
+      if (!data) return;
+      if (data.status) {
+        this.status = data.status;
+        this.sessions = data.status.sessions ?? [];
+        this.orphans = data.status.orphans ?? [];
+        this.connected = !!data.status.control;
+      }
+      if (Array.isArray(data.logs)) this.logs = data.logs.slice().reverse();
+      if (data.plugins) this.applyPluginResponse(data.plugins);
+      if (data.prefs) {
+        this.prefs = mergedPrefs(data.prefs);
+        this.applyTheme();
+      }
+    },
+
     start() {
       this.scan();
       this.loadPlugins();
       this.refresh();
-      this.timer = setInterval(() => this.refresh(), 1500);
+      // 订阅宿主推送（mock / 旧宿主没有 onPush 时可选链兜底）
+      this.offPush = window.cde.onPush?.((data) => this.applyPush(data)) ?? null;
+      // 兜底轮询 15s：从 1.5s 降下来 —— 正常路径是推送，轮询只负责「推送失效也能收敛」
+      this.timer = setInterval(() => this.refresh(), 15_000);
     },
 
     stop() {
       clearInterval(this.timer);
+      this.offPush?.();
+      this.offPush = null;
       offSystemTheme();
     },
   });

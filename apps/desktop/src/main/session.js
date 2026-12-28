@@ -15,6 +15,41 @@ const POLL_INTERVAL = 2000;
 /** 端口连续不可达多少次就判定会话已死（2s 一次，约 6s 容错） */
 const SESSION_MAX_PORT_FAILURES = 3;
 
+/**
+ * 自适应轮询节奏（性能优化：稳态开销降到原设计的 1/3，空闲时为零）。
+ *  - FAST：会话建立初期 / 刚发生任何变化（贴着用户操作走，与原行为一致）
+ *  - SLOW：连续 QUIET_ROUNDS 轮摘要无变化 → 降速；一旦有变化立即回 FAST
+ *  - 空闲：所有会话摘除后整个调度心跳停掉，宿主不再产生任何轮询工作
+ * 调度用 500ms 心跳 + nextDueAt 判断实现，变速只改一个数字，不反复建/清 interval。
+ */
+const POLL_FAST_MS = POLL_INTERVAL;
+const POLL_SLOW_MS = 6000;
+const POLL_QUIET_ROUNDS = 8;
+const SCHED_TICK_MS = 500;
+/** target 数超过该值时视口探测轮转抽样（每轮只探 1/3，大应用单轮成本可控） */
+const PROBE_STAGGER_THRESHOLD = 4;
+
+/**
+ * 会话状态的廉价指纹：target 集合 + 角色 + 注入结果 + URL + 端口失败计数。
+ * 纯函数导出供单测；宿主轮询据此判断「这一轮有没有变化」（降速/推送都靠它）。
+ */
+export function sessionDigest(session) {
+  const parts = [];
+  for (const [id, rec] of session.targets) {
+    parts.push(
+      `${id.slice(-8)}:${rec.injectedRole}:${rec.lastResult?.ok === true ? 1 : 0}:` +
+        `${(rec.target.url ?? '').slice(0, 120)}:${session.portFailures ?? 0}`,
+    );
+  }
+  parts.sort();
+  return `${session.app.id}|${session.port}|${parts.join(';')}`;
+}
+
+/** 自适应轮询间隔：连续 QUIET_ROUNDS 轮无变化 → SLOW，任何动静回到 FAST */
+export function pollDelayMs(quietRounds) {
+  return quietRounds >= POLL_QUIET_ROUNDS ? POLL_SLOW_MS : POLL_FAST_MS;
+}
+
 /** 探测表达式：视口尺寸 + 可见性 + 窗口焦点。
  * 用于给每个 target 算「谁该拿 main 角色」——不能靠 target 的类型或 URL 猜。
  * hasFocus 用于多个同尺寸窗口打平时裁决「用户正在看哪个」。
@@ -48,12 +83,24 @@ export function isBlankView(view) {
  * （Electron 单实例，一个端口对应一个应用）。
  */
 export class SessionManager {
+  /** 轮询闸门：上一轮 target 同步未结束时置 true，防止退化场景下同步链无限堆叠 */
+  #syncBusy = false;
+  /** 自适应调度状态：静默轮数 / 已跑轮数 / 下次轮到点时间 */
+  #quietRounds = 0;
+  #roundNo = 0;
+  #nextDueAt = 0;
+
   constructor({ controlPlane, pluginHost } = {}) {
     this.controlPlane = controlPlane;
     this.pluginHost = pluginHost ?? null;
     this.sessions = new Map(); // appId -> session
     this.lastScan = [];
     this.pollTimer = null;
+    /**
+     * 会话状态变化回调（控制台推送用）：会话增删、target/角色/注入态摘要变化时触发。
+     * 签名 () => void；调用方自己节流。回调异常不影响会话本身。
+     */
+    this.onChange = null;
     /** 上次未正常退出留下的增强态（启动时对账出来的） */
     this.orphans = [];
     /**
@@ -62,6 +109,16 @@ export class SessionManager {
      * 所以记在哪一层都不如记在这里准。回调异常不影响会话本身。
      */
     this.onSessionStarted = null;
+  }
+
+  /** 状态变化出口：任何订阅者异常都不影响会话链路 */
+  #notifyChange() {
+    if (typeof this.onChange !== 'function') return;
+    try {
+      this.onChange();
+    } catch (e) {
+      log.debug(`onChange 回调抛错: ${e.message}`);
+    }
   }
 
   #notifySessionStarted(app) {
@@ -377,10 +434,12 @@ export class SessionManager {
       pid,
       targets: new Map(),
       startedAt: Date.now(),
+      lastDigest: null,
     };
     this.sessions.set(app.id, session);
     this.persistRegistry();
     this.#notifySessionStarted(app);
+    this.#notifyChange();
 
     await this.#syncTargets(session);
     this.#startPolling();
@@ -432,7 +491,7 @@ export class SessionManager {
       list = await listPageTargets(session.port, getJson);
     } catch (e) {
       await this.#onPortFailure(session, e);
-      return;
+      return false;
     }
     session.portFailures = 0;
     const seen = new Set();
@@ -463,6 +522,15 @@ export class SessionManager {
     // 视图角色可能随着「激活了哪个标签 / 哪个 view 被挂载」变化，每轮同步都重算
     await this.#syncRoles(session);
     this.#syncOrigins();
+
+    // 摘要比对：宿主据此决定「要不要降速 / 要不要通知控制台推送」。
+    // 没有这层，稳态下每轮都在白做推送判定，控制台也会被无变化的重复状态刷屏。
+    const digest = sessionDigest(session);
+    if (digest !== session.lastDigest) {
+      session.lastDigest = digest;
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -520,7 +588,12 @@ export class SessionManager {
     if (panelScopeAll() || !session.targets.size) return;
     const views = [];
     const now = Date.now();
-    for (const rec of session.targets.values()) {
+    // 大应用（target 很多）单轮全量探测会把每轮成本拉成 O(n)：超过阈值后轮转抽样，
+    // 每轮只探 1/3，缓存视图最多滞后 3 轮 —— main 归属轻微延迟，总成本恒定。
+    const entries = [...session.targets.values()];
+    const stagger = entries.length > PROBE_STAGGER_THRESHOLD ? Math.ceil(entries.length / 3) : 1;
+    for (let i = 0; i < entries.length; i += 1) {
+      const rec = entries[i];
       // 域还没开起来的，慢节奏重试；已知是空白 view 的也放慢重探
       if (!rec.domainsReady) {
         if (now < (rec.nextProbeAt ?? 0)) {
@@ -531,6 +604,10 @@ export class SessionManager {
           views.push({ id: rec.target.id, ...rec.view });
           continue;
         }
+      }
+      if ((this.#roundNo + i) % stagger !== 0) {
+        views.push({ id: rec.target.id, ...rec.view });
+        continue;
       }
       if (!(rec.view && isBlankView(rec.view) && now < (rec.nextProbeAt ?? 0))) {
         rec.view = await this.#probe(rec);
@@ -636,6 +713,7 @@ export class SessionManager {
     }
     this.persistRegistry();
     this.#syncOrigins();
+    this.#notifyChange();
   }
 
   async #attachTarget(session, target) {
@@ -696,12 +774,86 @@ export class SessionManager {
 
   #startPolling() {
     if (this.pollTimer) return;
-    this.pollTimer = setInterval(() => {
-      for (const session of this.sessions.values()) {
-        this.#syncTargets(session).catch((e) => log.error('同步 target 失败:', e.message));
-      }
-    }, POLL_INTERVAL);
+    this.#quietRounds = 0;
+    this.#roundNo = 0;
+    this.#nextDueAt = 0; // 立即跑第一轮
+    this.pollTimer = setInterval(() => this.#schedTick(), SCHED_TICK_MS);
     this.pollTimer.unref?.();
+  }
+
+  #stopPolling() {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  /** 调度心跳：到点才跑一轮；静默多轮自动降速，空闲（无会话）时整体停掉 */
+  #schedTick() {
+    if (this.#syncBusy) {
+      // 上一轮没跑完：跳过本轮。挂机数小时后一旦出现「半死 target」（每个 CDP 调用
+      // 都要等超时），不设闸门会让同步链无限堆叠、负载滚雪球——这正是「挂一段时间后
+      // CPU 飙高」最典型的形态。退化时负载恒定为一轮，恢复后自动继续。
+      return;
+    }
+    const now = Date.now();
+    if (now < this.#nextDueAt) return;
+
+    if (!this.sessions.size) {
+      // 最后一个会话摘除后：调度心跳整个停掉，宿主空闲时零轮询开销。
+      // 下次 attach 会重新 #startPolling。
+      this.#stopPolling();
+      return;
+    }
+
+    const interval = this.#quietRounds >= POLL_QUIET_ROUNDS ? POLL_SLOW_MS : POLL_FAST_MS;
+    this.#nextDueAt = now + interval;
+    this.#roundNo += 1;
+
+    this.#syncBusy = true;
+    const jobs = [];
+    let anyChange = false;
+    for (const session of this.sessions.values()) {
+      jobs.push(
+        this.#syncTargets(session)
+          .then((changed) => {
+            if (changed) anyChange = true;
+          })
+          .catch((e) => {
+            anyChange = true; // 失败也当「有动静」：回快节奏重试
+            log.error('同步 target 失败:', e.message);
+          }),
+      );
+    }
+    Promise.all(jobs)
+      .then(() => {
+        if (anyChange) {
+          this.#quietRounds = 0;
+          this.#notifyChange();
+        } else {
+          this.#quietRounds += 1;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.#syncBusy = false;
+      });
+  }
+
+  /**
+   * 偏好变化 → 直接推给每个活动 target 的浮层（事件驱动，替代页面 3s 盲轮询）。
+   * fire-and-forget：页面隐藏/节流时 evaluate 可能慢，2s 超时 + 吞错，
+   * 没送达的实例靠浮层自己的兜底轮询（10s）最终收敛。
+   */
+  broadcastPrefs(prefs) {
+    const expr =
+      '(function(){try{var w=window.__CDE_WIDGET__;' +
+      `return w&&typeof w.receiveRemote==='function'?!!w.receiveRemote(${JSON.stringify(prefs)}):false` +
+      '}catch(e){return false}})()';
+    for (const session of this.sessions.values()) {
+      for (const rec of session.targets.values()) {
+        if (rec.injectedRole === VIEW_ROLE.skip) continue;
+        rec.injector.evaluate(expr, { timeoutMs: 2000 }).catch(() => {});
+      }
+    }
   }
 
   /** 插件目录变更 → 重新组装载荷 → 全部会话重注入（热重载） */
@@ -806,6 +958,24 @@ export class SessionManager {
     return { value: r?.result?.value ?? null };
   }
 
+  /**
+   * 会话内 app 元数据（控制面 /api/plugins 按 appId 过滤插件 match 用）；无会话返回 null。
+   * 只暴露 match 需要的字段，不外借 session 本体。
+   */
+  appMeta(appId) {
+    const s = this.sessions.get(appId);
+    if (!s) return null;
+    return { bundleId: s.app.bundleId ?? '', name: s.app.name ?? '' };
+  }
+
+  /** target → { bundleId, name, url }（比 appId 更准：host 维度的 match 依赖页面 URL） */
+  targetMeta(targetId) {
+    const session = this.#sessionOfTarget(targetId);
+    const rec = session?.targets.get(targetId);
+    if (!session || !rec) return null;
+    return { bundleId: session.app.bundleId ?? '', name: session.app.name ?? '', url: rec.target.url ?? '' };
+  }
+
   status() {
     return {
       sessions: [...this.sessions.values()].map((s) => ({
@@ -881,6 +1051,7 @@ export class SessionManager {
     this.sessions.delete(appId);
     this.persistRegistry();
     this.#syncOrigins();
+    this.#notifyChange();
 
     // B 类目标（别人已经开着的调试端口）不是我们拉起来的，
     // 还原只需要把注入摘干净 —— 绝不能顺手把它重启掉，那会毁掉用户自己的调试会话。
@@ -914,6 +1085,7 @@ export class SessionManager {
     }
     this.persistRegistry();
     this.#syncOrigins();
+    this.#notifyChange();
 
     // relaunch 语义下，上次崩溃遗留的孤儿也要一并还原，否则端口会一直敞着
     if (relaunch) {
@@ -926,8 +1098,7 @@ export class SessionManager {
       }
     }
 
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.pollTimer = null;
+    this.#stopPolling();
   }
 
   async waitIdle(ms) {

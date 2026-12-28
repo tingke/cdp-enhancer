@@ -32,4 +32,17 @@ contextBridge.exposeInMainWorld('cde', {
   setTheme: (mode) => ipcRenderer.invoke('cde:setTheme', mode),
   themeSource: () => ipcRenderer.invoke('cde:themeSource'),
   notify: (title, body) => ipcRenderer.invoke('cde:notify', { title, body }),
+  // 宿主事件推送（性能优化）：状态/日志/插件/偏好变化时主进程一次性推全量镜像，
+  // 取代控制台 1.5s 盲轮询。返回注销函数；推送丢失由控制台的兜底轮询收敛。
+  onPush: (cb) => {
+    const handler = (_e, data) => {
+      try {
+        cb(data);
+      } catch (e) {
+        console.error('[cde] 推送处理失败:', e);
+      }
+    };
+    ipcRenderer.on('cde:push', handler);
+    return () => ipcRenderer.removeListener('cde:push', handler);
+  },
 });

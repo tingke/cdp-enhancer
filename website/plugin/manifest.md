@@ -62,12 +62,22 @@ manifest.json 是插件与宿主之间的契约：宿主据此校验合法性、
 
 ## match 的匹配语义
 
-`#matchesApp` 的规则（plugin-host.js）：
+`matchesApp` 的规则（plugin-host.js）：
 
 - 三个子字段 `bundleId` / `name` / `host` 是 **OR** 关系，任一命中即注入
 - 命中判定是**宽松子串匹配**（不分大小写）：`"bundleId": "obsidian"` 能命中 `md.obsidian`
 - `host` 对页面 URL 的 host 做匹配，适合「按目标应用里打开的站点」过滤
 - **空对象（默认）对任意应用都注入** —— 向后兼容的语义；做「只针对某应用」的插件时记得写 match
+- **只约束功能页（page 侧）注入**：Node 侧（`entry.main`）始终宿主级运行，
+  需要自己在 main 里按 `ctx.getSessions()` 过滤目标应用
+- 面板「功能开关」列表按当前会话的 app 过滤：不匹配的插件不会出现在别的应用面板里，
+  控制台插件页则展示完整列表并标注「注入范围」
+
+::: warning 形状校验（fail fast）
+`match` 只接受 `bundleId` / `name` / `host` 三个键，值必须是非空字符串。
+空值或未知键会让插件**装载失败**（错误显示在控制台插件页）——
+旧版本里 `match: { bundleId: '' }` 这类写法会静默变成「永不注入」，v0.1.2 起直接拒绝。
+:::
 
 ## scope：main 还是 all
 

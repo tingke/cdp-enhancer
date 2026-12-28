@@ -50,7 +50,7 @@
     "test:platform": "node test/platform.mjs",
     "test:assets": "node test/plugin-assets.mjs",
     "test:plugins": "node apps/desktop/plugins/com.cdp-enhancer.element-picker/test/selector.test.mjs && node apps/desktop/plugins/com.cdp-enhancer.net-monitor/test/lib.test.mjs",
-    "test:unit": "node test/plugin-admin.mjs && node test/host-services.mjs && node test/platform.mjs",
+    "test:unit": "node test/plugin-admin.mjs && node test/host-services.mjs && node test/platform.mjs && node test/perf-push.mjs",
     "typecheck": "pnpm --filter @cdp-enhancer/plugin-sdk run typecheck",
     "docs:dev": "pnpm -C website run dev",
     "docs:build": "pnpm -C website run build",

@@ -39,6 +39,9 @@ const REQUIRED_FIELDS = ['id', 'name', 'version'];
  * 而不是运行到一半才报权限错误。
  */
 export class PluginHost {
+  /** 校验通过的插件记录缓存：pdir → { sig, plugin }。签名变了才重新校验/走 src 树 */
+  #validatedCache = new Map();
+
   constructor({ dirs, controlPlane, stateFile, trashDir, grantsFile, confirmHook } = {}) {
     this.dirs = dirs ?? [BUILTIN_PLUGINS_DIR, path.join(appSupportDir(), 'plugins')];
     this.controlPlane = controlPlane;
@@ -233,7 +236,9 @@ export class PluginHost {
     // 指向死端口，避免本机碰巧跑着 pnpm plugin:dev 时「缺 dist 记入 errors」这类断言被环境翻转
     const origin = process.env.CDE_DEV_ORIGIN || 'http://127.0.0.1:5180';
     const j = await getJson(`${origin}/__cdp-plugin-dev`, 500);
-    return j && j.ok ? DEV_ORIGIN : null;
+    // ⚠️ 必须返回上面读到的 origin（env 优先）。此前写成未定义的 DEV_ORIGIN：
+    // 本机跑着 plugin:dev 时 load() 直接 ReferenceError，控制台插件页每次轮询都失败。
+    return j && j.ok ? origin : null;
   }
 
   /** dist 是否比 src 旧（提示"改了没构建"） */
@@ -277,8 +282,20 @@ export class PluginHost {
         if (!fs.existsSync(manifestFile)) continue;
 
         try {
-          const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-          const plugin = this.#validate(manifest, pdir);
+          // 目录签名缓存：manifest 与构建产物信息没变 → 复用上次校验结果。
+          // 控制台轮询 / 授权变更 / 热重载都会走 load()，没有这层每次都要
+          // 重读 manifest 并递归 stat 一遍 src 树（#isStale），纯属重复劳动。
+          const sig = this.#pluginSig(pdir, manifestFile);
+          const cached = sig ? this.#validatedCache.get(pdir) : null;
+          let plugin;
+          if (cached && cached.sig === sig) {
+            plugin = cached.plugin;
+          } else {
+            const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+            plugin = this.#validate(manifest, pdir);
+            if (sig) this.#validatedCache.set(pdir, { sig, plugin });
+            else this.#validatedCache.delete(pdir);
+          }
           if (seen.has(plugin.id)) {
             errors.push(`${plugin.id}: 重复的插件 id（后者忽略）`);
             continue;
@@ -335,6 +352,22 @@ export class PluginHost {
     }));
   }
 
+  /** 目录签名：manifest + 构建信息两个 mtime 就够判断「要不要重新校验」。读不到返回 null（走原路径报错） */
+  #pluginSig(pdir, manifestFile) {
+    try {
+      const m = fs.statSync(manifestFile);
+      let built = '-';
+      try {
+        built = String(fs.statSync(path.join(pdir, 'dist', '.build-info.json')).mtimeMs);
+      } catch {
+        /* 无产物（dev 模式或未构建）：签名照常成立，validate 决定报不报错 */
+      }
+      return `${m.mtimeMs}:${m.size}:${built}`;
+    } catch {
+      return null;
+    }
+  }
+
   #validate(manifest, dir) {
     for (const f of REQUIRED_FIELDS) {
       if (!manifest[f]) throw new Error(`manifest 缺少必需字段 ${f}`);
@@ -367,6 +400,21 @@ export class PluginHost {
     // scope: main（默认，只在主视图跑）| all（每个 view 都跑，包括标签条这类辅助 view）
     const scope = manifest.scope ?? 'main';
     if (!['main', 'all'].includes(scope)) throw new Error(`scope 只能是 main 或 all，当前为 ${scope}`);
+
+    // match 形状校验（fail fast）：只在 page 侧过滤生效，写错形状以前是「静默永不注入」，
+    // 现在装都装不上，错误直接出现在控制台插件页。
+    const match = manifest.match ?? {};
+    if (typeof match !== 'object' || Array.isArray(match)) {
+      throw new Error('match 必须是对象（{ bundleId, name, host } 任选，OR 语义）');
+    }
+    for (const k of Object.keys(match)) {
+      if (!['bundleId', 'name', 'host'].includes(k)) {
+        throw new Error(`match 不支持字段 "${k}"（可用 bundleId / name / host）`);
+      }
+      if (typeof match[k] !== 'string' || !match[k].trim()) {
+        throw new Error(`match.${k} 必须是非空字符串（空值等于没写，留空就删掉这个键）`);
+      }
+    }
 
     let pageModule = false;
     let stale = false;
@@ -416,7 +464,7 @@ export class PluginHost {
       // main-world 授权门禁：只放行用户明确授权过的插件（第二道闸，第一道在 load()）
       .filter((p) => p.world !== 'main' || p.mainWorldGranted === true)
       .filter((p) => !forAux || p.scope === 'all')
-      .filter((p) => this.#matchesApp(p, app, targetUrl))
+      .filter((p) => this.matchesApp(p.match, app, targetUrl))
       .map((p) => {
         // 载荷只带模块地址，代码由页面 loader 动态 import（dev=5180 实时编译 / prod=控制面静态产物）
         // dev 用插件声明的入口（src/page.ts 或 src/page.js），prod 恒为固定产物名 page.mjs
@@ -443,18 +491,34 @@ export class PluginHost {
    * manifest.match 过滤（OR 语义，宽松子串匹配）。
    * 未声明 match（空对象）的插件对任意应用都注入，保持向后兼容。
    * match 字段：{ bundleId, name, host } —— 任一命中即注入。
+   *
+   * 容错语义（v0.1.2）：
+   *  - 空白值视为「未声明该维度」：`match: { bundleId: '' }` 这类半成品在旧逻辑里
+   *    会静默变成「永不注入」（checks 为空 → some 为 false）；校验层已改为直接报错，
+   *    这里是双保险
+   *  - app 与 targetUrl 都缺失（调用方无法判定目标）→ 放行：唯一的生产调用方是
+   *    注入载荷组装（必然带会话 app），缺失只出现在测试/未来调用方。保守排除会让
+   *    带 match 的插件被静默吞掉——实测正是「match 貌似没生效」观感的来源之一，
+   *    宁多勿漏的代价趋近于零。
+   * 公开方法：控制面 /api/plugins 按当前会话的 app 过滤面板「功能开关」列表用。
    */
-  #matchesApp(plugin, app, targetUrl) {
-    const m = plugin.match;
-    if (!m || typeof m !== 'object' || Object.keys(m).length === 0) return true;
-    const bundleId = (app?.bundleId ?? '').toLowerCase();
-    const name = (app?.name ?? '').toLowerCase();
-    const url = (targetUrl ?? '').toLowerCase();
+  matchesApp(matchSpec, app, targetUrl = null) {
+    const m = matchSpec;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return true;
+    if (app === null && targetUrl === null) return true;
+    const bundleId = String(app?.bundleId ?? '').toLowerCase();
+    const name = String(app?.name ?? '').toLowerCase();
+    const url = String(targetUrl ?? '').toLowerCase();
+    const test = (v, hay) => {
+      const needle = String(v ?? '').trim().toLowerCase();
+      return !!needle && hay.includes(needle);
+    };
     const checks = [];
-    if (m.bundleId) checks.push(bundleId.includes(String(m.bundleId).toLowerCase()));
-    if (m.name) checks.push(name.includes(String(m.name).toLowerCase()));
-    if (m.host) checks.push(url.includes(String(m.host).toLowerCase()));
-    return checks.some(Boolean);
+    if (m.bundleId !== undefined) checks.push(test(m.bundleId, bundleId));
+    if (m.name !== undefined) checks.push(test(m.name, name));
+    if (m.host !== undefined) checks.push(test(m.host, url));
+    // 没有任何有效约束 → 无条件匹配（与空对象同语义）
+    return checks.length === 0 ? true : checks.some(Boolean);
   }
 
   /** 启动 main 侧插件（停用的跳过） */

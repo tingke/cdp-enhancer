@@ -204,7 +204,15 @@ const plugins = ref([]);
 const pluginsLoaded = ref(false);
 
 async function loadPlugins() {
-  const data = await api('/api/plugins', null, { quiet: true });
+  // 带上会话标识：控制面按 manifest.match 过滤出「对当前应用有意义」的插件。
+  // 不带的话会拿到宿主全量列表——在 WorkBuddy 的面板里看到 trae 插件的开关、
+  // 切了也没有功能页出现，正是「match 貌似没生效」的观感来源（v0.1.2 修复）。
+  const q = state.targetId
+    ? `?targetId=${encodeURIComponent(state.targetId)}`
+    : state.appId
+      ? `?appId=${encodeURIComponent(state.appId)}`
+      : '';
+  const data = await api(`/api/plugins${q}`, null, { quiet: true });
   if (data && Array.isArray(data.plugins)) {
     plugins.value = data.plugins
       .filter((p) => p && p.hasPage)
@@ -227,6 +235,13 @@ function startPluginsPoll() {
     if (plugins.value.some((p) => p.busy)) return;
     loadPlugins();
   }, 6000);
+}
+
+function stopPluginsPoll() {
+  if (pluginsPollTimer) {
+    clearInterval(pluginsPollTimer);
+    pluginsPollTimer = null;
+  }
 }
 
 async function togglePlugin(p) {
@@ -412,6 +427,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopDrag();
   stopResize();
+  // 插件列表轮询随组件销毁停掉：否则每次重注入都会漏一个 6s 定时器，
+  // 老实例闭包持有整份插件列表与状态图，持续空转 fetch（挂机数小时的慢性泄漏）
+  stopPluginsPoll();
   unsubscribeFeatures?.();
   unsubscribeActions?.();
   unmountActive();

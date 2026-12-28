@@ -109,6 +109,39 @@ function pluginsPayload(extra = {}) {
   };
 }
 
+// —— 控制台事件推送（性能优化：稳态 IPC 从「每 1.5s 全量拉取」降到「仅在变化时推一次」）——
+//
+// 原设计：控制台 setInterval 1.5s 拉 status + logs，每 6s 再拉一次插件（触发完整目录扫描）。
+// 挂机一天 = ~5.7 万次 IPC + ~1.4 万次插件目录遍历，绝大多数返回值和上一次一模一样。
+// 现设计：任何状态源变化（会话摘要 / 插件重载 / 偏好写入 / 日志）→ 300ms 防抖合并
+// → 一次性 webContents.send('cde:push')。控制台保留 15s 兜底轮询，推送丢了也能收敛。
+
+let consolePushTimer = null;
+function scheduleConsolePush() {
+  clearTimeout(consolePushTimer);
+  consolePushTimer = setTimeout(() => {
+    consolePushTimer = null;
+    try {
+      if (!win || win.isDestroyed()) return;
+      const st = sessions.status();
+      win.webContents.send('cde:push', {
+        at: Date.now(),
+        status: {
+          version: APP_VERSION,
+          control: control ? { origin: control.origin, token: control.token } : null,
+          sessions: st.sessions,
+          orphans: st.orphans,
+        },
+        logs: tail(120),
+        plugins: pluginsPayload(),
+        prefs: loadPrefs(),
+      });
+    } catch (e) {
+      log.warn(`控制台推送失败: ${e.message}`);
+    }
+  }, 300);
+}
+
 /**
  * 把偏好落到系统侧：nativeTheme 主题与开机启动。
  * 启动时手动调一次，之后经 watchPrefs 在每次 savePrefs 后自动同步（契约 §5 / §7）。
@@ -186,6 +219,86 @@ function createWindow() {
   });
 }
 
+let trayRebuildTimer = null;
+/** 托盘菜单 150ms 防抖重建：会话/最近使用可能短时间连发多次变化 */
+function scheduleTrayRebuild() {
+  clearTimeout(trayRebuildTimer);
+  trayRebuildTimer = setTimeout(rebuildTrayMenu, 150);
+}
+
+/** 最近使用的 appId → 展示名：扫描还没跑过就用 id 尾段友好化，不阻塞菜单构建 */
+function recentAppLabel(id) {
+  const hit = sessions?.findApp(id);
+  if (hit?.name) return hit.name;
+  const last = String(id).split('.').pop() || String(id);
+  return last.replace(/[-_]+/g, ' ').replace(/(^|\s)\S/g, (c) => c.toUpperCase()) || id;
+}
+
+/**
+ * 托盘快捷菜单（交互简化：不打开控制台就能完成高频动作）。
+ *  - 快速增强：最近用过的应用一键再增强（enhance 内部自带扫描兜底，无需先进控制台）
+ *  - 增强会话：一键打开面板 / 一键还原
+ * 会话与最近使用变化时经 scheduleTrayRebuild 重建。
+ */
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const items = [
+    { label: '打开控制台', click: () => (win ? (win.show(), win.focus()) : createWindow()) },
+    { type: 'separator' },
+  ];
+  try {
+    const active = new Set(sessions ? [...sessions.sessions.keys()] : []);
+    const recent = (loadPrefs().console.recentApps ?? []).filter((r) => !active.has(r.id)).slice(0, 3);
+    if (recent.length) {
+      items.push({ label: '快速增强', enabled: false });
+      for (const r of recent) {
+        items.push({
+          label: `　${recentAppLabel(r.id)}`,
+          click: () =>
+            sessions
+              .enhance(r.id)
+              .then(() => {
+                scheduleTrayRebuild();
+                scheduleConsolePush();
+              })
+              .catch((e) => log.error(`托盘增强 ${r.id} 失败: ${e.message}`)),
+        });
+      }
+    }
+    if (sessions?.sessions.size) {
+      items.push({ type: 'separator' }, { label: '增强会话', enabled: false });
+      for (const s of sessions.sessions.values()) {
+        items.push({
+          label: `　面板：${s.app.name}`,
+          click: () => sessions.openPanel(s.app.id).catch((e) => log.warn(`托盘打开面板失败: ${e.message}`)),
+        });
+        items.push({
+          label: `　还原：${s.app.name}`,
+          click: () =>
+            sessions
+              .restore(s.app.id)
+              .then(() => {
+                scheduleTrayRebuild();
+                scheduleConsolePush();
+              })
+              .catch((e) => log.error(`托盘还原 ${s.app.id} 失败: ${e.message}`)),
+        });
+      }
+    }
+  } catch (e) {
+    log.warn(`托盘菜单构建失败: ${e.message}`);
+  }
+  items.push({ type: 'separator' }, {
+    label: '退出并还原全部增强',
+    click: async () => {
+      quitting = true;
+      await sessions.restoreAll({ relaunch: true }).catch(() => {});
+      app.quit();
+    },
+  });
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+}
+
 function createTray() {
   // 16x16 模板图：一个简单的方框 + 加号，避免引入二进制资源
   const icon = nativeImage.createFromDataURL(
@@ -194,20 +307,7 @@ function createTray() {
   icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip(`${APP_NAME} v${APP_VERSION}`);
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '打开控制台', click: () => (win ? (win.show(), win.focus()) : createWindow()) },
-      { type: 'separator' },
-      {
-        label: '退出并还原全部增强',
-        click: async () => {
-          quitting = true;
-          await sessions.restoreAll({ relaunch: true }).catch(() => {});
-          app.quit();
-        },
-      },
-    ]),
-  );
+  rebuildTrayMenu();
 }
 
 function registerIpc() {
@@ -258,10 +358,17 @@ function registerIpc() {
 
   ipcMain.handle('cde:plugins', async () => {
     if (!pluginHost) return { plugins: [], errors: [], sources: null, canCreate: false };
-    const { errors } = await pluginHost.load();
-    // list() 而不是 load() 的返回值：元数据里不含插件源码/产物，别让几十 KB 的
-    // 模块内容每轮轮询都过一次 IPC。
-    return pluginsPayload({ errors });
+    try {
+      const { errors } = await pluginHost.load();
+      // list() 而不是 load() 的返回值：元数据里不含插件源码/产物，别让几十 KB 的
+      // 模块内容每轮轮询都过一次 IPC。
+      return pluginsPayload({ errors });
+    } catch (err) {
+      // load() 内部先 probeDev 再清 plugins：抛错时 plugins Map 还是上一次成功加载的
+      // 内容，原样带回让控制台「列表不闪空 + 看得到错误」。
+      log.warn(`插件扫描失败: ${err.message}`);
+      return pluginsPayload({ errors: [`插件扫描失败: ${err.message}`] });
+    }
   });
 
   ipcMain.handle('cde:pluginSetEnabled', async (_e, id, enabled) => {
@@ -535,6 +642,27 @@ app.whenReady().then(async () => {
   watchPrefs(applyPrefsSideEffects);
   applyPrefsSideEffects(loadPrefs());
 
+  // 偏好变化 → 注入面板实时广播 + 控制台镜像同步。防抖 200ms：拖模糊滑块会连发
+  // 一串 savePrefs，合并成一次 evaluate 广播，而不是每个中间值都打一轮 CDP。
+  let prefsPushTimer = null;
+  watchPrefs((prefs) => {
+    clearTimeout(prefsPushTimer);
+    prefsPushTimer = setTimeout(() => {
+      try {
+        sessions?.broadcastPrefs(prefs);
+      } catch (e) {
+        log.debug(`偏好广播失败: ${e.message}`);
+      }
+      scheduleConsolePush();
+    }, 200);
+  });
+
+  // 会话任何摘要变化 → 控制台推送 + 托盘菜单重建（300ms/150ms 各自防抖）
+  sessions.onChange = () => {
+    scheduleConsolePush();
+    scheduleTrayRebuild();
+  };
+
   // main-world 插件的运行时授权询问（R1.1）：系统对话框，允许 / 拒绝都会落盘。
   // 控制台窗口存在时附到窗口上（app-modal）并前置；窗口还没建出来时也照常可弹。
   pluginHost.confirmHook = async (plugin) => {
@@ -581,6 +709,14 @@ app.whenReady().then(async () => {
   control.pluginErrors = errors;
   await pluginHost.startMain();
   sessions.enableHotReload();
+  // enableHotReload 已把 pluginHost.onReload 用作「全量重注入」；包一层而不是覆盖，
+  // 让插件热重载同时驱动控制台推送与托盘重建（改动立刻可见，不用等轮询兜底）。
+  const hotReloadSessions = pluginHost.onReload;
+  pluginHost.onReload = () => {
+    hotReloadSessions?.();
+    scheduleConsolePush();
+    scheduleTrayRebuild();
+  };
   if (errors.length) log.warn(`插件校验失败: ${errors.join(' | ')}`);
   log.info(`已加载 ${plugins.length} 个插件`);
 
@@ -621,4 +757,67 @@ app.on('before-quit', async (e) => {
 
 app.on('window-all-closed', () => {
   // Tray 常驻：不退出
+});
+
+/**
+ * 宿主自监控（性能取证）。
+ *
+ * 背景：用户反馈「挂机一段时间后 CPU 100%」，但事后进程已退出、现场丢失，
+ * 没有任何数据能说明主进程当时在忙什么。这条 60s 心跳给出两类证据：
+ *  1. cpuUsage 增量 → 本进程在该窗口内的平均 CPU 占用（超过 20% 单核记 WARN）；
+ *  2. 心跳间隔比标称值多出来的部分 → 主进程被同步任务占住的时间（>500ms 记 WARN）。
+ * WARN 里顺带带上堆大小：内存持续增长 → GC 抖动也会表现为 CPU 飙高。
+ */
+let lagT0 = process.hrtime.bigint();
+let cpuPrev = process.cpuUsage();
+setInterval(() => {
+  const t1 = process.hrtime.bigint();
+  const lagMs = Number(t1 - lagT0) / 1e6 - 60_000;
+  lagT0 = t1;
+  if (lagMs > 500) {
+    log.warn(`事件循环卡顿 ${lagMs.toFixed(0)}ms（阈值 500ms）——主进程被同步任务占住，检查该时间点附近的高频操作`);
+  }
+
+  // process.cpuUsage(prev) 返回相对 prev 的增量；随后重置基线到当前时刻
+  const cpuDelta = process.cpuUsage(cpuPrev);
+  cpuPrev = process.cpuUsage();
+  const totalUs = cpuDelta.user + cpuDelta.system;
+  const cpuPct = (totalUs / 1e6 / 60) * 100;
+  if (cpuPct > 20) {
+    const heapMb = (process.memoryUsage().heapUsed / 1048576).toFixed(1);
+    log.warn(
+      `宿主主进程 CPU ${cpuPct.toFixed(0)}%（60s 窗口均值，单核）· heap ${heapMb}MB —— ` +
+        `持续偏高请抓取 /api/logs 与活动监视器里具体哪个 Helper 在烧`,
+    );
+  }
+}, 60_000).unref?.();
+
+// —— 崩溃兜底（可靠性）——
+// 之前的「CPU 100% 后进程没了」没有任何现场：主进程若因未捕获异常退出，
+// 内存日志环随之蒸发，事后完全无从排查。这里把每次未捕获异常/拒绝同时
+// 落一份到 appSupport/crash-log.ndjson（磁盘）并记进内存环（控制台可见）。
+// 注册 uncaughtException 处理器后进程不再默认退出：宁可带着错误继续跑
+// （会话与还原链路还在），也不无声消失留下敞开的调试端口。
+function appendCrashLog(kind, err) {
+  try {
+    const line = JSON.stringify({
+      at: new Date().toISOString(),
+      kind,
+      message: String(err?.message ?? err ?? '').slice(0, 500),
+      stack: String(err?.stack ?? '').slice(0, 2000),
+    });
+    fs.appendFileSync(path.join(appSupportDir(), 'crash-log.ndjson'), `${line}\n`);
+  } catch {
+    /* 落盘失败只保留内存环里的记录 */
+  }
+}
+
+process.on('unhandledRejection', (reason) => {
+  log.error(`未处理的 Promise 拒绝: ${String(reason?.message ?? reason).slice(0, 300)}`);
+  appendCrashLog('unhandledRejection', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  log.error(`未捕获异常（进程保持运行以保全增强会话）: ${String(err?.stack ?? err).slice(0, 500)}`);
+  appendCrashLog('uncaughtException', err);
 });

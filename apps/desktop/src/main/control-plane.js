@@ -284,25 +284,45 @@ export class ControlPlane {
       return { sessions: st.sessions, orphans: st.orphans };
     });
 
-    /** 公开插件视图：pluginHost.list() 去掉 dir 字段（契约 §5 —— 目录是本机路径，页面侧不需要） */
-    const publicPlugins = () =>
-      ctx.pluginHost?.list
-        ? ctx.pluginHost.list().map(({ dir, ...rest }) => rest)
-        : [];
+    /**
+     * 公开插件视图：pluginHost.list() 去掉 dir 字段（契约 §5 —— 目录是本机路径，页面侧不需要）。
+     * 可选 ?targetId= / ?appId=：按会话 app 的 match 声明过滤。
+     * 面板「功能开关」必须带这个参数 —— 否则任何 app 的面板里都能看到全部插件的开关，
+     * 切了也没有对应功能页出现，看起来就像 manifest.match 没生效（v0.1.2 前的真实观感）。
+     */
+    const publicPlugins = (appId = null, targetId = null) => {
+      if (!ctx.pluginHost?.list) return [];
+      const meta = targetId
+        ? ctx.sessions?.targetMeta?.(targetId) ?? null
+        : appId
+          ? ctx.sessions?.appMeta?.(appId) ?? null
+          : null;
+      const all = ctx.pluginHost.list().map(({ dir, ...rest }) => rest);
+      if (!meta) return all;
+      const url = targetId ? meta.url ?? null : null;
+      return all.filter((p) => ctx.pluginHost.matchesApp(p.match, meta, url));
+    };
 
-    this.route('GET', '/api/plugins', () => ({
-      plugins: publicPlugins(),
+    this.route('GET', '/api/plugins', ({ url }) => ({
+      plugins: publicPlugins(url.searchParams.get('appId'), url.searchParams.get('targetId')),
       errors: this.pluginErrors,
     }));
 
-    /** 面板首页的插件启停开关（契约 §5 / F7）。body { id, enabled } */
+    /** 面板首页的插件启停开关（契约 §5 / F7）。body { id, enabled }。
+     *  面板的 api() 会自动附 targetId/appId，响应用同一会话过滤插件列表，
+     *  与 GET /api/plugins 的可见范围保持一致。 */
     this.route('POST', '/api/plugins/setEnabled', async ({ req }) => {
       const body = await this.#body(req);
       if (!body.id) throw new Error('缺少 id');
       if (typeof body.enabled !== 'boolean') throw new Error('enabled 必须是布尔值');
       if (!ctx.pluginHost) throw new Error('插件宿主未就绪');
       const r = await ctx.pluginHost.setEnabled(body.id, body.enabled);
-      return { id: r.id, enabled: r.enabled, plugins: publicPlugins(), errors: this.pluginErrors };
+      return {
+        id: r.id,
+        enabled: r.enabled,
+        plugins: publicPlugins(body.appId ?? null, body.targetId ?? null),
+        errors: this.pluginErrors,
+      };
     });
 
     /** 偏好（契约 §5，F4）。浮层与控制台共用这一份。 */

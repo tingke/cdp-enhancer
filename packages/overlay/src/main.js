@@ -7,8 +7,10 @@ import {
   els,
   initBridge,
   receive,
+  receiveRemote,
   refresh,
   reinject,
+  stopPrefsPoll,
   state,
   togglePanel,
 } from './bridge.js';
@@ -81,6 +83,8 @@ const instance = {
     } catch {
       /* 忽略 */
     }
+    // 偏好轮询的定时器活在 bridge 模块里，Vue unmount 够不着它，必须显式停
+    stopPrefsPoll();
     try {
       disposeShortcuts();
     } catch {
@@ -99,6 +103,8 @@ window[GLOBAL] = {
   destroy: instance.destroy,
   shadow: instance.shadow,
   receive,
+  /** 宿主推送远端偏好（eval 入口，替代页面盲轮询；见 bridge.receiveRemote） */
+  receiveRemote,
   refresh,
   reinject,
   /** 开合功能面板（诊断 / 自测用，等同于点徽标） */

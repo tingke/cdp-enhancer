@@ -97,6 +97,16 @@ function capChips(caps) {
   return (caps ?? []).map((c) => ({ cap: c, label: CAP_CHIP[c]?.[0] ?? c, risk: CAP_CHIP[c]?.[1] ?? 'mid' }));
 }
 
+/** manifest.match → 人类可读的注入范围标签；未声明（空对象=任意应用）返回空数组不展示 */
+function matchChips(p) {
+  const m = p.match ?? {};
+  const out = [];
+  if (m.bundleId) out.push(`bundleId≈${m.bundleId}`);
+  if (m.name) out.push(`name≈${m.name}`);
+  if (m.host) out.push(`host≈${m.host}`);
+  return out;
+}
+
 /* 等级 → 人话徽标（DESIGN §3.1；字母与 reason 放 tooltip） */
 const GRADE_BADGE = {
   B: '已开调试端口 · 零重启',
@@ -918,6 +928,17 @@ async function exportLogs() {
                   :title="`${c.cap} · 风险${c.risk === 'low' ? '低' : c.risk === 'mid' ? '中' : '高'}`"
                 >
                   {{ c.label }}
+                </span>
+              </div>
+
+              <!-- match 范围：声明了才显示。功能页只在命中的增强目标里注入；
+                   Node 侧（main）始终宿主级运行，不受 match 约束 -->
+              <div v-if="matchChips(p).length" class="mw-row">
+                <span
+                  class="tag mono"
+                  title="manifest.match：功能页仅在命中的增强目标里注入（OR 子串匹配，不分大小写）"
+                >
+                  注入范围：{{ matchChips(p).join(' · ') }}
                 </span>
               </div>
 

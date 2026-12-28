@@ -54,8 +54,9 @@ export class CdpConnection {
         return;
       }
       if (msg.id && this.#pending.has(msg.id)) {
-        const { resolve, reject } = this.#pending.get(msg.id);
+        const { resolve, reject, timer } = this.#pending.get(msg.id);
         this.#pending.delete(msg.id);
+        clearTimeout(timer);
         if (msg.error) reject(new Error(`${msg.error.message} (code ${msg.error.code})`));
         else resolve(msg.result);
         return;
@@ -73,7 +74,10 @@ export class CdpConnection {
 
     this.#ws.addEventListener('close', () => {
       this.#closed = true;
-      for (const [, { reject }] of this.#pending) reject(new Error('连接已关闭'));
+      for (const [, { reject, timer }] of this.#pending) {
+        clearTimeout(timer);
+        reject(new Error('连接已关闭'));
+      }
       this.#pending.clear();
       for (const fn of this.#listeners.get('__closed__') ?? []) fn();
     });
@@ -102,12 +106,16 @@ export class CdpConnection {
       const result = await new Promise((resolve, reject) => {
         this.#pending.set(id, { resolve, reject });
         this.#ws.send(JSON.stringify(payload));
-        setTimeout(() => {
+        // 定时器句柄记进 pending：响应到达时 clearTimeout。
+        // 不清的代价：每个在途调用都留一个最长 15s 的定时器，轮询高频时
+        // 定时器常驻数十个，纯属白烧 —— 在宿主这种 2s 一轮的调用形态下尤其明显。
+        const timer = setTimeout(() => {
           if (this.#pending.has(id)) {
             this.#pending.delete(id);
             reject(new Error(`${method} 超时`));
           }
         }, timeoutMs);
+        this.#pending.get(id).timer = timer;
       });
       return result;
     } catch (e) {
