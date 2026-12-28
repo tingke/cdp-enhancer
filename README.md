@@ -103,14 +103,19 @@
 - **pnpm** 10.18（`packageManager` 已锁定）
 - 一个 Chromium 内核目标应用；运行 e2e 需要本机装有 Chrome / Chromium
 
-### 下载安装（macOS，无需 Node）
+### 下载安装（无需 Node）
 
-到 [Releases](https://github.com/tingke/cdp-enhancer/releases/latest) 下载 `CDP.Enhancer-<版本>-arm64-mac.zip`
-（Apple Silicon），解压后把 **CDP Enhancer.app** 拖进「应用程序」即可使用。首次打开可能需要在
-「系统设置 → 隐私与安全性」里放行（未公证的 ad-hoc 签名应用）。
+到 [Releases](https://github.com/tingke/cdp-enhancer/releases/latest) 下载对应平台的安装包：
 
-> 目前只提供 macOS arm64 包；Windows / Linux 与 Intel Mac 需按下面的源码方式运行（对应平台的
-> 真机验收尚未完成，见[平台支持与验证状态](#平台支持与验证状态)）。
+| 平台 | 文件 | 说明 |
+|---|---|---|
+| macOS（Apple Silicon） | `CDP.Enhancer-<版本>-arm64-mac.zip` / `.dmg` | 解压 / 打开后把 **CDP Enhancer.app** 拖进「应用程序」 |
+| macOS（Intel） | `CDP.Enhancer-<版本>-x64-mac.zip` / `.dmg` | 同上 |
+| Windows 10+（x64） | `CDP Enhancer Setup <版本>.exe` | NSIS 安装包；未签名，SmartScreen 会提示「未知发布者」 |
+| Linux（x64） | `CDP Enhancer-<版本>.AppImage` / `cdp-enhancer_<版本>_amd64.deb` | AppImage 需 `chmod +x` 后运行；deb 用 `sudo apt install ./cdp-enhancer_*.deb` |
+
+macOS 包为 ad-hoc 签名、未公证，首次打开可能需要在「系统设置 → 隐私与安全性」里放行。
+Windows / Linux 安装包由 CI 在对应系统上构建，真机功能验收尚未完成（见[平台支持与验证状态](#平台支持与验证状态)）。
 
 ### 从源码启动（三平台开发）
 
@@ -340,14 +345,30 @@ pnpm docs:build   # 文档站构建校验
 > e2e 需要图形会话或 headless Chrome；受限环境可用 `CDE_E2E_NO_SANDBOX=1`，Chrome 路径用 `CDE_E2E_CHROME` 指定。
 > 只跑某一部分：`pnpm test:plugin` / `test:host` / `test:platform` / `test:assets` / `test:plugins`。
 
-### 打安装包
+### 打安装包与自动发布
+
+本地打包（先 `pnpm build`，输出在 `release/`）：
 
 ```bash
-pnpm --filter @cdp-enhancer/desktop run dist     # 当前平台；mac 产出 dmg / zip，win 产出 NSIS，linux 产出 AppImage + deb
+pnpm --filter @cdp-enhancer/desktop run dist     # 当前平台
+# 或指定目标（在 apps/desktop 下执行）
+pnpm exec electron-builder --mac arm64 dmg zip
+pnpm exec electron-builder --win nsis --x64
+pnpm exec electron-builder --linux AppImage deb --x64
 ```
 
-需要先 `pnpm build`；输出在 `release/`。`pnpm --filter @cdp-enhancer/desktop exec electron-builder --mac zip` 可只打 zip。
 无证书环境使用 ad-hoc 签名（`identity: "-"`）；正式分发需配置开发者证书与公证。
+
+自动构建：`.github/workflows/release.yml` 在推送 `v*` tag 时自动
+**校验（build + 单测 + typecheck）→ 三平台矩阵打包（macOS arm64 / macOS x64 / Windows x64 / Linux x64）
+→ 汇总产物并发布 GitHub Release**；也可在 Actions 页手动触发（勾选 `draft` 决定是否只建草稿）。
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0     # 触发 Release workflow 并生成 Release
+```
+
+> 三平台产物已验证可打包；Windows / Linux 的真机功能验收仍需按
+> [platform-checklist](docs/platform-checklist.md) 完成。
 
 ## 路线图
 

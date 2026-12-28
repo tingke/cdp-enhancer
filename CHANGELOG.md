@@ -21,8 +21,10 @@
 - **平台抽象层**：macOS / Windows / Linux 三平台实现与纯函数单测；真机验收清单
 - **文档与工程化**：VitePress 文档站（GitHub Pages）、设计文档、路线图、CI（单测 / e2e / 文档构建）、
   Issue / PR 模板、行为准则与安全政策
-- **可分发应用**：`electron-builder` 打包配置与自定义应用图标；macOS arm64 zip 随 GitHub Release 发布
+- **可分发应用**：`electron-builder` 打包配置与自定义应用图标（icns / ico / png）；macOS arm64 zip 随 GitHub Release 发布
   （ad-hoc 签名）；修复打包态内置插件被误报 stale 的问题
+- **自动发布**：`release.yml` 在 `v*` tag 时校验并矩阵构建 macOS（arm64 / x64）、Windows（NSIS）、Linux（AppImage / deb），
+  产物汇总发布到 GitHub Release
 
 ### Known limitations
 

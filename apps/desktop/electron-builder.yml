@@ -48,6 +48,12 @@ nsis:
 # 首次 Linux 发版前须真机验收。
 linux:
   category: Development
+  synopsis: Chromium 内核应用增强框架
+  maintainer: tingke <tingke@users.noreply.github.com>
+  # workspace 包名 @cdp-enhancer/desktop 含 @ 与 /，不能作可执行文件名
+  executableName: cdp-enhancer
+  # 与 .desktop 的 StartupWMClass 对齐，窗口才能关联到 dock 图标
+  syncDesktopName: true
   desktop:
     entry:
       Name: CDP Enhancer
@@ -61,3 +67,8 @@ linux:
     - target: deb
       arch:
         - x64
+# electron-builder 26 起 deb 选项在顶层，与 linux 平级
+deb:
+  # workspace 包名 @cdp-enhancer/desktop 含 @ 与 /，deb 包名与产物名都得显式去掉作用域前缀
+  packageName: cdp-enhancer
+  artifactName: cdp-enhancer_${version}_${arch}.${ext}
