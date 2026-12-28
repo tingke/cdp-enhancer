@@ -105,7 +105,7 @@
 
 ### 下载安装（macOS，无需 Node）
 
-到 [Releases](https://github.com/tingke/cdp-enhancer/releases/latest) 下载 `CDP Enhancer-<版本>-arm64-mac.zip`
+到 [Releases](https://github.com/tingke/cdp-enhancer/releases/latest) 下载 `CDP.Enhancer-<版本>-arm64-mac.zip`
 （Apple Silicon），解压后把 **CDP Enhancer.app** 拖进「应用程序」即可使用。首次打开可能需要在
 「系统设置 → 隐私与安全性」里放行（未公证的 ad-hoc 签名应用）。
 
